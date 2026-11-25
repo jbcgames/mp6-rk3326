@@ -33,6 +33,13 @@
 #include "game/memory.h"
 #endif
 
+#ifdef MP6_HEADLESS_BUILD
+int mp6_rk3326_skip_draw_active(void)
+{
+    return 0;
+}
+#endif
+
 /* -------------------------------------------------------------------
  * OSReport -- the game's OWN diagnostic channel, not hardware.
  * Deliberately NOT rate-limited (unlike every other shim): a readable
@@ -448,7 +455,10 @@ u32 PADRead(PADStatus *status)
          * game/pad.c's PADButtonDown edge detector sees clean 0->1->0
          * transitions; the weak stub left the buffer untouched, which is
          * fine only when nothing ever injects. */
-        memset(&status[0], 0, sizeof(status[0]));
+        memset(status, 0, sizeof(status[0]) * 4);
+        status[1].err = PAD_ERR_NO_CONTROLLER;
+        status[2].err = PAD_ERR_NO_CONTROLLER;
+        status[3].err = PAD_ERR_NO_CONTROLLER;
         if (due) {
             status[0].button = PAD_BUTTON_START;
             printf("[MP6-INPUT] auto-injecting PAD_BUTTON_START at tick %ld (headless)\n", mp6_tick_count);

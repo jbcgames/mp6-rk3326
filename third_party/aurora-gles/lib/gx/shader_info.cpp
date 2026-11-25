@@ -1,0 +1,687 @@
+#include <xxhash.h>
+#include <absl/container/flat_hash_map.h>
+#include "shader_info.hpp"
+
+#include <cmath>
+
+#include <tracy/Tracy.hpp>
+
+namespace aurora::gx {
+// TODO: remove, just for testing
+bool enableLodBias = true;
+
+namespace {
+Module Log("aurora::gx");
+
+bool is_alpha_bump_channel(GXChannelID id) { return id == GX_ALPHA_BUMP || id == GX_ALPHA_BUMPN; }
+
+Vec4<float> texture_size_bias(const GXState::TexMetric& tex) {
+  const float width = tex.width;
+  const float height = tex.height;
+  float vpBias = 0.f;
+  if (enableLodBias && tex.arbitraryMips) {
+    const float viewportScale =
+        std::min(g_gxState.renderViewport.width / std::max(g_gxState.logicalViewport.width, 1.f),
+                 g_gxState.renderViewport.height / std::max(g_gxState.logicalViewport.height, 1.f));
+    const float replacementScale = static_cast<float>(tex.texWidth) / std::max(width, 1.f);
+    vpBias = std::log2(viewportScale / std::max(replacementScale, 0.001f));
+  }
+  return {width, height, tex.lodBias + vpBias, 0.0f};
+}
+
+} // namespace
+
+float current_tex_lod_bias(u32 texMapId) noexcept {
+  return texture_size_bias(g_gxState.texMetrics[texMapId]).z();
+}
+
+namespace {
+
+void color_arg_reg_info(GXTevColorArg arg, const TevStage& stage, ShaderInfo& info) {
+  switch (arg) {
+  case GX_CC_CPREV:
+  case GX_CC_APREV:
+    if (!info.writesTevReg.test(GX_TEVPREV)) {
+      info.loadsTevReg.set(GX_TEVPREV);
+    }
+    break;
+  case GX_CC_C0:
+  case GX_CC_A0:
+    if (!info.writesTevReg.test(GX_TEVREG0)) {
+      info.loadsTevReg.set(GX_TEVREG0);
+    }
+    break;
+  case GX_CC_C1:
+  case GX_CC_A1:
+    if (!info.writesTevReg.test(GX_TEVREG1)) {
+      info.loadsTevReg.set(GX_TEVREG1);
+    }
+    break;
+  case GX_CC_C2:
+  case GX_CC_A2:
+    if (!info.writesTevReg.test(GX_TEVREG2)) {
+      info.loadsTevReg.set(GX_TEVREG2);
+    }
+    break;
+  case GX_CC_TEXC:
+  case GX_CC_TEXA:
+    CHECK(stage.texCoordId != GX_TEXCOORD_NULL, "tex coord not bound");
+    CHECK(stage.texMapId != GX_TEXMAP_NULL, "tex map not bound");
+    info.sampledTexCoords.set(stage.texCoordId);
+    info.sampledTextures.set(stage.texMapId);
+    break;
+  case GX_CC_RASC:
+  case GX_CC_RASA:
+    if (stage.channelId != GX_COLOR_NULL && stage.channelId != GX_COLOR_ZERO &&
+        !is_alpha_bump_channel(stage.channelId)) {
+      info.sampledColorChannels.set(color_channel(stage.channelId));
+    }
+    break;
+  case GX_CC_KONST:
+    switch (stage.kcSel) {
+    case GX_TEV_KCSEL_K0:
+    case GX_TEV_KCSEL_K0_R:
+    case GX_TEV_KCSEL_K0_G:
+    case GX_TEV_KCSEL_K0_B:
+    case GX_TEV_KCSEL_K0_A:
+      info.sampledKColors.set(0);
+      break;
+    case GX_TEV_KCSEL_K1:
+    case GX_TEV_KCSEL_K1_R:
+    case GX_TEV_KCSEL_K1_G:
+    case GX_TEV_KCSEL_K1_B:
+    case GX_TEV_KCSEL_K1_A:
+      info.sampledKColors.set(1);
+      break;
+    case GX_TEV_KCSEL_K2:
+    case GX_TEV_KCSEL_K2_R:
+    case GX_TEV_KCSEL_K2_G:
+    case GX_TEV_KCSEL_K2_B:
+    case GX_TEV_KCSEL_K2_A:
+      info.sampledKColors.set(2);
+      break;
+    case GX_TEV_KCSEL_K3:
+    case GX_TEV_KCSEL_K3_R:
+    case GX_TEV_KCSEL_K3_G:
+    case GX_TEV_KCSEL_K3_B:
+    case GX_TEV_KCSEL_K3_A:
+      info.sampledKColors.set(3);
+      break;
+    default:
+      break;
+    }
+    break;
+  default:
+    break;
+  }
+}
+
+void alpha_arg_reg_info(GXTevAlphaArg arg, const TevStage& stage, ShaderInfo& info) {
+  switch (arg) {
+  case GX_CA_APREV:
+    if (!info.writesTevReg.test(GX_TEVPREV)) {
+      info.loadsTevReg.set(GX_TEVPREV);
+    }
+    break;
+  case GX_CA_A0:
+    if (!info.writesTevReg.test(GX_TEVREG0)) {
+      info.loadsTevReg.set(GX_TEVREG0);
+    }
+    break;
+  case GX_CA_A1:
+    if (!info.writesTevReg.test(GX_TEVREG1)) {
+      info.loadsTevReg.set(GX_TEVREG1);
+    }
+    break;
+  case GX_CA_A2:
+    if (!info.writesTevReg.test(GX_TEVREG2)) {
+      info.loadsTevReg.set(GX_TEVREG2);
+    }
+    break;
+  case GX_CA_TEXA:
+    CHECK(stage.texCoordId != GX_TEXCOORD_NULL, "tex coord not bound");
+    CHECK(stage.texMapId != GX_TEXMAP_NULL, "tex map not bound");
+    info.sampledTexCoords.set(stage.texCoordId);
+    info.sampledTextures.set(stage.texMapId);
+    break;
+  case GX_CA_RASA:
+    if (stage.channelId != GX_COLOR_NULL && stage.channelId != GX_COLOR_ZERO &&
+        !is_alpha_bump_channel(stage.channelId)) {
+      info.sampledColorChannels.set(color_channel(stage.channelId));
+    }
+    break;
+  case GX_CA_KONST:
+    switch (stage.kaSel) {
+    case GX_TEV_KASEL_K0_R:
+    case GX_TEV_KASEL_K0_G:
+    case GX_TEV_KASEL_K0_B:
+    case GX_TEV_KASEL_K0_A:
+      info.sampledKColors.set(0);
+      break;
+    case GX_TEV_KASEL_K1_R:
+    case GX_TEV_KASEL_K1_G:
+    case GX_TEV_KASEL_K1_B:
+    case GX_TEV_KASEL_K1_A:
+      info.sampledKColors.set(1);
+      break;
+    case GX_TEV_KASEL_K2_R:
+    case GX_TEV_KASEL_K2_G:
+    case GX_TEV_KASEL_K2_B:
+    case GX_TEV_KASEL_K2_A:
+      info.sampledKColors.set(2);
+      break;
+    case GX_TEV_KASEL_K3_R:
+    case GX_TEV_KASEL_K3_G:
+    case GX_TEV_KASEL_K3_B:
+    case GX_TEV_KASEL_K3_A:
+      info.sampledKColors.set(3);
+      break;
+    default:
+      break;
+    }
+    break;
+  default:
+    break;
+  }
+}
+} // namespace
+
+ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
+  ZoneScoped;
+
+  ShaderInfo info{
+      // vtx_start, current_pnmtx, render/logical viewport size, array_start, pad, proj
+      .uniformSize = 4 + 4 + 8 + 8 + 8 + 48 + 64,
+  };
+
+  if (config.lineMode != 0) {
+    info.uniformSize += 4 + 4 + 4 + 4; // line_width, line_aspect_y, line_tex_offset, line_texcoord_mask
+    info.lineMode = config.lineMode;
+  }
+
+  for (int attr = 0; attr < config.attrs.size(); attr++) {
+    const auto attrType = config.attrs[attr].attrType;
+    if ((attr == GX_VA_PNMTXIDX || (attr >= GX_VA_TEX0MTXIDX && attr <= GX_VA_TEX7MTXIDX)) && attrType == GX_DIRECT) {
+      info.indexAttr.set(attr);
+    } else if (attrType == GX_INDEX8 || attrType == GX_INDEX16) {
+      info.indexAttr.set(attr);
+    }
+  }
+
+  // Matrix usage will be resolved below once all sampledTexCoords (including indirect/emboss) are known.
+  if (config.attrs[GX_VA_PNMTXIDX].attrType != GX_NONE) {
+    info.usesMultiPnMtx = true;
+  }
+
+  for (int i = 0; i < config.tevStageCount; ++i) {
+    const auto& stage = config.tevStages[i];
+    // Color pass
+    color_arg_reg_info(stage.colorPass.a, stage, info);
+    color_arg_reg_info(stage.colorPass.b, stage, info);
+    color_arg_reg_info(stage.colorPass.c, stage, info);
+    color_arg_reg_info(stage.colorPass.d, stage, info);
+    info.writesTevReg.set(stage.colorOp.outReg);
+
+    // Alpha pass
+    alpha_arg_reg_info(stage.alphaPass.a, stage, info);
+    alpha_arg_reg_info(stage.alphaPass.b, stage, info);
+    alpha_arg_reg_info(stage.alphaPass.c, stage, info);
+    alpha_arg_reg_info(stage.alphaPass.d, stage, info);
+    if (!info.writesTevReg.test(stage.alphaOp.outReg)) {
+      // If we're writing alpha to a register that's not been
+      // written to in the shader, load from uniform buffer
+      info.loadsTevReg.set(stage.alphaOp.outReg);
+      info.writesTevReg.set(stage.alphaOp.outReg);
+    }
+  }
+  for (int i = 0; i < config.tevStageCount; ++i) {
+    const auto& stage = config.tevStages[i];
+    // Skip if not enabled
+    if (stage.indTexStage >= config.numIndStages) {
+      continue;
+    }
+    const bool usesIndStage = stage.indTexMtxId != GX_ITM_OFF || is_alpha_bump_channel(stage.channelId);
+    const bool usesTevTexCoord = stage.indTexMtxId != GX_ITM_OFF || stage.indTexWrapS != GX_ITW_OFF ||
+                                 stage.indTexWrapT != GX_ITW_OFF || stage.indTexAddPrev;
+    if (usesTevTexCoord && stage.texCoordId != GX_TEXCOORD_NULL) {
+      info.sampledTexCoords.set(stage.texCoordId);
+    }
+    if (usesTevTexCoord && stage.texMapId != GX_TEXMAP_NULL &&
+        (stage.indTexMtxId != GX_ITM_OFF || stage.indTexAddPrev)) {
+      info.sampledTextures.set(stage.texMapId);
+    }
+    if (!usesIndStage) {
+      continue;
+    }
+    info.usedIndStages.set(stage.indTexStage);
+    const auto& indStage = config.indStages[stage.indTexStage];
+    info.sampledTextures.set(indStage.texMapId);
+    info.sampledTexCoords.set(indStage.texCoordId);
+    info.sampledIndTextures.set(indStage.texMapId);
+    // Track which indirect matrix is used
+    if (stage.indTexMtxId >= GX_ITM_0 && stage.indTexMtxId <= GX_ITM_2) {
+      info.usedIndTexMtxs.set(stage.indTexMtxId - GX_ITM_0);
+    } else if (stage.indTexMtxId >= GX_ITM_S0 && stage.indTexMtxId <= GX_ITM_S2) {
+      info.usedIndTexMtxs.set(stage.indTexMtxId - GX_ITM_S0);
+    } else if (stage.indTexMtxId >= GX_ITM_T0 && stage.indTexMtxId <= GX_ITM_T2) {
+      info.usedIndTexMtxs.set(stage.indTexMtxId - GX_ITM_T0);
+    }
+  }
+  if (info.usedIndStages.any()) {
+    info.usesTexCoordScales = true;
+    info.usesTexSize = true;
+  }
+  for (int i = 0; i < config.tevStageCount; ++i) {
+    const auto& stage = config.tevStages[i];
+    if (stage.texCoordId != GX_TEXCOORD_NULL && stage.texMapId != GX_TEXMAP_NULL &&
+        (stage.indTexMtxId != GX_ITM_OFF || stage.indTexAddPrev)) {
+      info.usesTexCoordScales = true;
+    }
+  }
+
+  // Emboss bump needs its source texcoord generated and a light enabled
+  for (int i = 0; i < info.sampledTexCoords.size(); ++i) {
+    if (!info.sampledTexCoords.test(i)) {
+      continue;
+    }
+    const auto& tcg = config.tcgs[i];
+    if (tcg.type >= GX_TG_BUMP0 && tcg.type <= GX_TG_BUMP7) {
+      info.sampledTexCoords.set(tcg.embossSrc);
+      info.lightingEnabled = true;
+    }
+  }
+
+  for (int i = 0; i < info.sampledTexCoords.size(); ++i) {
+    if (!info.sampledTexCoords.test(i)) {
+      continue;
+    }
+    const auto& tcg = config.tcgs[i];
+    if (tcg.type == GX_TG_MTX2x4 || tcg.type == GX_TG_MTX3x4) {
+      if (info.indexAttr.test(GX_VA_TEX0MTXIDX + i)) {
+        info.usesMultiPnMtx = true;
+        info.usesTexMtx = true;
+      } else if (tcg.mtx != GX_IDENTITY) {
+        if (tcg.mtx >= GX_TEXMTX0) {
+          info.usesTexMtx = true;
+        } else {
+          info.usesMultiPnMtx = true;
+        }
+      }
+    }
+  }
+  const u32 pnMtxSlots = info.usesMultiPnMtx ? MaxPnMtx : 1;
+  const u32 texMtxSlots = info.usesTexMtx ? MaxTexMtx : 0;
+  info.uniformSize += sizeof(Mat3x4<float>) * (pnMtxSlots + texMtxSlots);
+
+  info.uniformSize += info.loadsTevReg.count() * sizeof(Vec4<float>);
+  for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
+    if (info.sampledColorChannels.test(i)) {
+      const auto& cc = config.colorChannels[i];
+      const auto& cca = config.colorChannels[i + GX_ALPHA0];
+      if (cc.lightingEnabled || cca.lightingEnabled) {
+        info.lightingEnabled = true;
+      }
+    }
+  }
+  // Normal matrices (nrm_mtx) are read only by lit shaders (lighting_func, per-pixel normal
+  // output, emboss bump) and the normal-visualization debug path. Unlit draws never reference
+  // them, so gate the palette here (lightingEnabled is fully resolved by this point).
+  info.usesNormals = info.lightingEnabled || EnableNormalVisualization;
+  if (info.usesNormals) {
+    info.uniformSize += sizeof(Mat3x4<float>) * pnMtxSlots;
+  }
+  if (info.lightingEnabled) {
+    // Lights + light state for all channels
+    info.uniformSize += 16 + sizeof(Light) * GX::MaxLights;
+  }
+  for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
+    if (info.sampledColorChannels.test(i)) {
+      const auto& cc = config.colorChannels[i];
+      if (cc.lightingEnabled && cc.ambSrc == GX_SRC_REG) {
+        info.uniformSize += sizeof(Vec4<float>);
+        info.usesAmbColorMask |= static_cast<u8>(1u << i);
+      }
+      if (cc.matSrc == GX_SRC_REG) {
+        info.uniformSize += sizeof(Vec4<float>);
+        info.usesMatColorMask |= static_cast<u8>(1u << i);
+      }
+      const auto& cca = config.colorChannels[i + GX_ALPHA0];
+      if (cca.lightingEnabled && cca.ambSrc == GX_SRC_REG) {
+        info.uniformSize += sizeof(Vec4<float>);
+        info.usesAmbColorMask |= static_cast<u8>(1u << i);
+      }
+      if (cca.matSrc == GX_SRC_REG) {
+        info.uniformSize += sizeof(Vec4<float>);
+        info.usesMatColorMask |= static_cast<u8>(1u << i);
+      }
+    }
+  }
+  info.uniformSize += info.sampledKColors.count() * sizeof(Vec4<float>);
+  for (int i = 0; i < info.sampledTexCoords.size(); ++i) {
+    if (!info.sampledTexCoords.test(i)) {
+      continue;
+    }
+    const auto& tcg = config.tcgs[i];
+    if (tcg.postMtx != GX_PTIDENTITY) {
+      u32 postMtxIdx = (tcg.postMtx - GX_PTTEXMTX0) / 3;
+      info.usesPTTexMtx.set(postMtxIdx);
+    }
+  }
+  if (info.usesPTTexMtx.any())
+    info.uniformSize += sizeof(Mat3x4<float>) * MaxPTTexMtx;
+  if (config.fogType != GX_FOG_NONE) {
+    info.usesFog = true;
+    info.uniformSize += sizeof(Fog);
+  }
+  if (info.usesTexCoordScales) {
+    info.uniformSize += MaxTexCoord * sizeof(Vec4<float>);
+  }
+  if (info.usedIndTexMtxs.any()) {
+    info.uniformSize += MaxIndTexMtxs * sizeof(Mat2x4<float>);
+  }
+  info.uniformSize += info.sampledTextures.count() * sizeof(Vec4<float>);
+  if (config.texBatchTier != 0) {
+    info.uniformSize += 2 * sizeof(Vec4<float>);
+  }
+  info.uniformSize = gfx::align_uniform(info.uniformSize);
+  if (info.uniformSize > MaxUniformSize) {
+    Log.fatal("Uniform size exceeds maximum: {} > {}", info.uniformSize, MaxUniformSize);
+  }
+  return info;
+}
+
+static f32 tex_offset(GXTexOffset offs) noexcept {
+  switch (offs) {
+    DEFAULT_FATAL("invalid tex offset {}", underlying(offs));
+  case GX_TO_ZERO:
+    return 0.f;
+  case GX_TO_SIXTEENTH:
+    return 1.f / 16.f;
+  case GX_TO_EIGHTH:
+    return 1.f / 8.f;
+  case GX_TO_FOURTH:
+    return 1.f / 4.f;
+  case GX_TO_HALF:
+    return 1.f / 2.f;
+  case GX_TO_ONE:
+    return 1.f;
+  }
+}
+
+static u32 point_texcoord_mask() noexcept {
+  u32 mask = 0;
+  for (int i = 0; i < MaxTexCoord; ++i) {
+    if (g_gxState.texCoordScales[i].pointOffset) {
+      mask |= 1 << i;
+    }
+  }
+  return mask;
+}
+
+static u32 line_texcoord_mask() noexcept {
+  u32 mask = 0;
+  for (int i = 0; i < MaxTexCoord; ++i) {
+    if (g_gxState.texCoordScales[i].lineOffset) {
+      mask |= 1 << i;
+    }
+  }
+  return mask;
+}
+
+template <typename T>
+static inline void write_u(u8*& dst, const T& val) noexcept {
+  std::memcpy(dst, &val, sizeof(T));
+  dst += sizeof(T);
+}
+
+static gfx::Range dedup_and_push_uniform(const u8* bufBase, u32 uSize) noexcept {
+  struct UniformDedupEntry {
+    u32 frame = UINT32_MAX;
+    u32 size = 0;
+    u64 hash = 0;
+    u32 offset = 0;
+  };
+  static constexpr size_t kUniformDedupSize = 1024;
+  static std::array<UniformDedupEntry, kUniformDedupSize> s_uniformDedup{};
+  const u32 curFrame = gfx::current_frame();
+  if (curFrame != UINT32_MAX && uSize > 0) {
+    const u64 uHash = XXH3_64bits(bufBase, uSize);
+    const size_t slot = (uHash ^ (uHash >> 10)) & (kUniformDedupSize - 1);
+    auto& e = s_uniformDedup[slot];
+    if (e.frame == curFrame && e.size == uSize && e.hash == uHash) {
+      const u8* existing = gfx::uniform_data_at(e.offset);
+      if (existing != nullptr && std::memcmp(existing, bufBase, uSize) == 0) {
+        return {e.offset, uSize};
+      }
+    }
+    const gfx::Range pushed = gfx::push_uniform(bufBase, uSize);
+    e = {curFrame, uSize, uHash, pushed.offset};
+    return pushed;
+  }
+
+  return gfx::push_uniform(bufBase, uSize);
+}
+
+gfx::Range build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRanges& ranges) noexcept {
+  ZoneScoped;
+
+  alignas(16) static std::array<u8, 8192> s_inlineBuf;
+  static std::vector<u8> s_overflowBuf;
+  u8* bufBase = s_inlineBuf.data();
+  const size_t maxBytes = static_cast<size_t>(info.uniformSize) + ranges.vaRanges.size() * sizeof(u32) + 64u;
+  if (maxBytes > s_inlineBuf.size()) UNLIKELY {
+    if (s_overflowBuf.size() < maxBytes) {
+      s_overflowBuf.resize(maxBytes);
+    }
+    bufBase = s_overflowBuf.data();
+  }
+  u8* cur = bufBase;
+
+  write_u<u32>(cur, 0u);
+  write_u<u32>(cur, info.usesMultiPnMtx ? g_gxState.currentPnMtx : 0u);
+  write_u<f32>(cur, g_gxState.renderViewport.width);
+  write_u<f32>(cur, g_gxState.renderViewport.height);
+  write_u<f32>(cur, g_gxState.logicalViewport.width);
+  write_u<f32>(cur, g_gxState.logicalViewport.height);
+  std::memset(cur, 0, 8);
+  cur += 8;
+  for (const auto& vaRange : ranges.vaRanges) {
+    write_u<u32>(cur, vaRange.offset);
+  }
+  if (info.lineMode != 0) {
+    if (info.lineMode == 3) { // GX_POINTS
+      write_u<f32>(cur, static_cast<f32>(g_gxState.pointSize) / 6.f);
+      write_u<f32>(cur, 1.0f);
+      write_u<f32>(cur, tex_offset(g_gxState.pointTexOffset));
+      write_u<u32>(cur, point_texcoord_mask());
+    } else { // GX_LINES / GX_LINESTRIP
+      write_u<f32>(cur, static_cast<f32>(g_gxState.lineWidth) / 6.f);
+      write_u<f32>(cur, g_gxState.lineHalfAspect ? 0.5f : 1.f);
+      write_u<f32>(cur, tex_offset(g_gxState.lineTexOffset));
+      write_u<u32>(cur, line_texcoord_mask());
+    }
+  }
+  if (g_gxState.projScaleX != 1.f && !gfx::is_offscreen()) {
+    auto proj = g_gxState.proj;
+    const float s = g_gxState.projScaleX;
+    proj.m0 = proj.m0 * Vec4{s, s, s, s};
+    write_u(cur, proj);
+  } else {
+    write_u(cur, g_gxState.proj);
+  }
+
+  if (info.usesMultiPnMtx) {
+    for (int i = 0; i < MaxPnMtx; i++) {
+      write_u(cur, g_gxState.pnMtx[i].pos);
+    }
+  } else {
+    write_u(cur, g_gxState.pnMtx[std::min<u32>(g_gxState.currentPnMtx, MaxPnMtx - 1)].pos);
+  }
+
+  if (info.usesTexMtx) {
+    write_u(cur, g_gxState.texMtxs);
+  }
+
+  if (info.usesNormals) {
+    if (info.usesMultiPnMtx) {
+      for (int i = 0; i < MaxPnMtx; i++) {
+        write_u(cur, g_gxState.pnMtx[i].nrm);
+      }
+    } else {
+      write_u(cur, g_gxState.pnMtx[std::min<u32>(g_gxState.currentPnMtx, MaxPnMtx - 1)].nrm);
+    }
+  }
+
+  if (info.loadsTevReg.any()) {
+    for (int i = 0; i < info.loadsTevReg.size(); ++i) {
+      if (info.loadsTevReg.test(i)) {
+        write_u(cur, g_gxState.colorRegs[i]);
+      }
+    }
+  }
+  if (info.lightingEnabled) {
+    // Lights
+    static_assert(sizeof(g_gxState.lights) == 80 * GX::MaxLights);
+    write_u(cur, g_gxState.lights);
+    // Light state for all channels
+    for (int i = 0; i < 4; ++i) {
+      write_u<u32>(cur, g_gxState.colorChannelState[i].lightMask.to_ulong());
+    }
+  }
+  if (info.sampledColorChannels.any()) {
+    for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
+      if (!info.sampledColorChannels.test(i)) {
+        continue;
+      }
+      const auto& ccc = g_gxState.colorChannelConfig[i];
+      const auto& ccs = g_gxState.colorChannelState[i];
+      if (ccc.lightingEnabled && ccc.ambSrc == GX_SRC_REG) {
+        write_u(cur, ccs.ambColor);
+      }
+      if (ccc.matSrc == GX_SRC_REG) {
+        write_u(cur, ccs.matColor);
+      }
+      const auto& ccca = g_gxState.colorChannelConfig[i + GX_ALPHA0];
+      const auto& ccsa = g_gxState.colorChannelState[i + GX_ALPHA0];
+      if (ccca.lightingEnabled && ccca.ambSrc == GX_SRC_REG) {
+        write_u(cur, ccsa.ambColor);
+      }
+      if (ccca.matSrc == GX_SRC_REG) {
+        write_u(cur, ccsa.matColor);
+      }
+    }
+  }
+  if (info.sampledKColors.any()) {
+    for (int i = 0; i < info.sampledKColors.size(); ++i) {
+      if (info.sampledKColors.test(i)) {
+        write_u(cur, g_gxState.kcolors[i]);
+      }
+    }
+  }
+  if (info.usesPTTexMtx.any()) {
+    write_u(cur, g_gxState.ptTexMtxs);
+  }
+  if (info.usesFog) {
+    const auto& state = g_gxState.fog;
+    const Fog fog{.color = state.color, .a = state.a, .b = state.b, .c = state.c};
+    write_u(cur, fog);
+  }
+  if (info.usesTexCoordScales) {
+    for (const auto& scale : g_gxState.texCoordScales) {
+      write_u(cur, Vec4{static_cast<f32>(scale.scaleS) + 1.0f, static_cast<f32>(scale.scaleT) + 1.0f, 0.0f, 0.0f});
+    }
+  }
+  if (info.usedIndTexMtxs.any()) {
+    for (int i = 0; i < MaxIndTexMtxs; ++i) {
+      const auto& mtx = g_gxState.indTexMtxs[i];
+      write_u(cur, Vec4{mtx.mtx.m0.x, mtx.mtx.m0.y, mtx.mtx.m1.x, mtx.mtx.m1.y});
+      write_u(cur, Vec4{mtx.mtx.m2.x, mtx.mtx.m2.y, std::exp2f(mtx.scaleExp), 0.0f});
+    }
+  }
+  if (info.sampledTextures.any()) {
+    for (int i = 0; i < info.sampledTextures.size(); ++i) {
+      if (!info.sampledTextures.test(i)) {
+        continue;
+      }
+      write_u(cur, texture_size_bias(g_gxState.texMetrics[i]));
+    }
+  }
+  g_gxState.stateDirty = false;
+  const u32 uSize = static_cast<u32>(cur - bufBase);
+  return dedup_and_push_uniform(bufBase, uSize);
+}
+
+gfx::Range build_merged_uniform(const ShaderInfo& baseInfo, uint32_t baseUniformOffset, uint32_t baseUniformSize,
+                                const Mat3x4<float>* posMtxs, const Mat3x4<float>* nrmMtxs,
+                                uint32_t mtxCount, const float* texBatchBiases,
+                                uint32_t texSlotCount) noexcept {
+  const u8* baseSrc = gfx::uniform_data_at(baseUniformOffset);
+  CHECK(baseSrc != nullptr && mtxCount > 0 && mtxCount <= MaxPnMtx, "build_merged_uniform: invalid state");
+  constexpr size_t kHeaderBytes = 4 + 4 + 16 + 8 + BindGroupRanges{}.vaRanges.size() * sizeof(u32);
+  const size_t preMtxBytes = kHeaderBytes + (baseInfo.lineMode != 0 ? 16u : 0u) + sizeof(Mat4x4<float>);
+  const size_t basePosMtxBytes = sizeof(Mat3x4<float>) * (baseInfo.usesMultiPnMtx ? MaxPnMtx : 1u);
+  const size_t texMtxBytes = baseInfo.usesTexMtx ? sizeof(g_gxState.texMtxs) : 0u;
+  const size_t baseNrmMtxBytes =
+      baseInfo.usesNormals ? sizeof(Mat3x4<float>) * (baseInfo.usesMultiPnMtx ? MaxPnMtx : 1u) : 0u;
+  const size_t suffixOff = preMtxBytes + basePosMtxBytes + texMtxBytes + baseNrmMtxBytes;
+  CHECK(suffixOff <= baseUniformSize, "build_merged_uniform: uniform layout mismatch ({} > {})", suffixOff,
+        baseUniformSize);
+  const size_t suffixBytes = baseUniformSize - suffixOff;
+  const size_t mergedPosMtxBytes = sizeof(Mat3x4<float>) * MaxPnMtx;
+  const size_t mergedNrmMtxBytes = baseInfo.usesNormals ? sizeof(Mat3x4<float>) * MaxPnMtx : 0u;
+  const size_t batchBiasBytes = (texSlotCount > 1 && texBatchBiases != nullptr) ? (2u * sizeof(Vec4<float>)) : 0u;
+  const u32 mergedSize = static_cast<u32>(preMtxBytes + mergedPosMtxBytes + texMtxBytes + mergedNrmMtxBytes +
+                                          suffixBytes + batchBiasBytes);
+
+  alignas(16) static std::array<u8, 8192> s_mergedInlineBuf;
+  static std::vector<u8> s_mergedOverflowBuf;
+  u8* dstBase = s_mergedInlineBuf.data();
+  if (mergedSize > s_mergedInlineBuf.size()) UNLIKELY {
+    if (s_mergedOverflowBuf.size() < mergedSize) {
+      s_mergedOverflowBuf.resize(mergedSize);
+    }
+    dstBase = s_mergedOverflowBuf.data();
+  }
+
+  u8* cur = dstBase;
+  std::memcpy(cur, baseSrc, preMtxBytes);
+  std::memset(cur + 4, 0, sizeof(u32));
+  cur += preMtxBytes;
+
+  std::memcpy(cur, posMtxs, sizeof(Mat3x4<float>) * mtxCount);
+  if (mtxCount < MaxPnMtx) {
+    std::memset(cur + sizeof(Mat3x4<float>) * mtxCount, 0, sizeof(Mat3x4<float>) * (MaxPnMtx - mtxCount));
+  }
+  cur += mergedPosMtxBytes;
+
+  if (texMtxBytes > 0) {
+    std::memcpy(cur, baseSrc + preMtxBytes + basePosMtxBytes, texMtxBytes);
+    cur += texMtxBytes;
+  }
+
+  if (mergedNrmMtxBytes > 0) {
+    std::memcpy(cur, nrmMtxs, sizeof(Mat3x4<float>) * mtxCount);
+    if (mtxCount < MaxPnMtx) {
+      std::memset(cur + sizeof(Mat3x4<float>) * mtxCount, 0, sizeof(Mat3x4<float>) * (MaxPnMtx - mtxCount));
+    }
+    cur += mergedNrmMtxBytes;
+  }
+
+  if (suffixBytes > 0) {
+    std::memcpy(cur, baseSrc + suffixOff, suffixBytes);
+    cur += suffixBytes;
+  }
+
+  if (batchBiasBytes > 0) {
+    float biasVals[8];
+    const u32 activeSlots = std::min<u32>(texSlotCount, 8u);
+    for (u32 k = 0; k < 8u; ++k) {
+      biasVals[k] = (k < activeSlots) ? texBatchBiases[k] : 0.0f;
+    }
+    std::memcpy(cur, biasVals, sizeof(biasVals));
+    cur += sizeof(biasVals);
+  }
+
+  return gfx::push_uniform(dstBase, mergedSize);
+}
+} // namespace aurora::gx

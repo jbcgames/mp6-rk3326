@@ -1031,6 +1031,9 @@ static void LoadAttributes(LoadCtx *ctx)
 static void LoadVertexArrays(LoadCtx *ctx)
 {
     s32 num = ctx->h.sec[FSEC_VERTEX].num;
+    int isStatic = (ctx->h.sec[FSEC_CENV].num == 0 &&
+                    ctx->h.sec[FSEC_SHAPE].num == 0 &&
+                    ctx->h.sec[FSEC_CLUSTER].num == 0);
     const u8 *secBase;
     HSF_BUFFER *out;
     s32 i, j;
@@ -1060,7 +1063,7 @@ static void LoadVertexArrays(LoadCtx *ctx)
             }
             /* Tell the GXSetArray bridge this buffer's real byte size --
              * see mp6_gxarray_registry.h. */
-            mp6_gxarray_register(data, (uint32_t)(sizeof(HuVecF) * (u32)count));
+            mp6_gxarray_register_ex(data, (uint32_t)(sizeof(HuVecF) * (u32)count), isStatic);
         }
         out[i].data = data;
     }
@@ -1077,6 +1080,9 @@ static void LoadVertexArrays(LoadCtx *ctx)
 static void LoadNormalArrays(LoadCtx *ctx)
 {
     s32 num = ctx->h.sec[FSEC_NORMAL].num;
+    int isStatic = (ctx->h.sec[FSEC_CENV].num == 0 &&
+                    ctx->h.sec[FSEC_SHAPE].num == 0 &&
+                    ctx->h.sec[FSEC_CLUSTER].num == 0);
     const u8 *secBase;
     HSF_BUFFER *out;
     s32 i, j;
@@ -1113,7 +1119,7 @@ static void LoadNormalArrays(LoadCtx *ctx)
                 for (j = 0; j < count; j++) {
                     fdata[j] = ReadVecF(poolBase + dataOfs + (u32)j * srcStride);
                 }
-                mp6_gxarray_register(fdata, (uint32_t)(sizeof(HuVecF) * (u32)count));
+                mp6_gxarray_register_ex(fdata, (uint32_t)(sizeof(HuVecF) * (u32)count), isStatic);
                 data = fdata;
             } else {
                 /* Non-cenv model: packed HSF_S8VEC (GX_S8), 3 signed bytes
@@ -1125,7 +1131,7 @@ static void LoadNormalArrays(LoadCtx *ctx)
                     sdata[j].y = (s8)src[1];
                     sdata[j].z = (s8)src[2];
                 }
-                mp6_gxarray_register(sdata, (uint32_t)(sizeof(HSF_S8VEC) * (u32)count));
+                mp6_gxarray_register_ex(sdata, (uint32_t)(sizeof(HSF_S8VEC) * (u32)count), isStatic);
                 data = sdata;
             }
         }
@@ -1170,7 +1176,7 @@ static void LoadSTArrays(LoadCtx *ctx)
                 data[j] = ReadVec2f(poolBase + dataOfs + (u32)j * 8);
             }
             /* See LoadVertexArrays' own comment on mp6_gxarray_register. */
-            mp6_gxarray_register(data, (uint32_t)(sizeof(HuVec2f) * (u32)count));
+            mp6_gxarray_register_ex(data, (uint32_t)(sizeof(HuVec2f) * (u32)count), 1);
         }
         out[i].data = data;
     }
@@ -1211,7 +1217,7 @@ static void LoadColorArrays(LoadCtx *ctx)
             data = (u8 *)HuMemDirectMallocNum(HEAP_MODEL, count * 4, ctx->mallocTag);
             memcpy(data, poolBase + dataOfs, (size_t)count * 4);
             /* See LoadVertexArrays' own comment on mp6_gxarray_register. */
-            mp6_gxarray_register(data, (uint32_t)count * 4);
+            mp6_gxarray_register_ex(data, (uint32_t)count * 4, 1);
         }
         out[i].data = data;
     }

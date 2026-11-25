@@ -1,0 +1,7 @@
+--- a/src/game/main.c
++++ b/src/game/main.c
+@@ -21,0 +22 @@
++#include "mp6_boot.h"
+@@ -120 +121 @@
+-        pfDrawFonts();
++        if (!mp6_rk3326_skip_draw_active()) pfDrawFonts();

@@ -22,6 +22,7 @@ typedef struct {
     uint32_t byteSize;
     int32_t heap;
     uint32_t tag;
+    uint8_t immutable;
     int next; /* entry index + 1; zero terminates the chain */
 } MP6GXArrayEntry;
 
@@ -93,10 +94,11 @@ void mp6_gxarray_before_bulk_free(int heap, uint32_t tag)
     }
 }
 
-void mp6_gxarray_register(const void *data, uint32_t byteSize)
+void mp6_gxarray_register_ex(const void *data, uint32_t byteSize, int immutable)
 {
     int32_t heap = -1;
     uint32_t allocationSize = 0, tag = 0;
+    uint8_t imm = immutable ? 1u : 0u;
     if (!data || byteSize == 0) {
         return;
     }
@@ -114,6 +116,7 @@ void mp6_gxarray_register(const void *data, uint32_t byteSize)
         entry->byteSize = byteSize;
         entry->heap = heap;
         entry->tag = tag;
+        entry->immutable = imm;
         return;
     }
     if (g_count < MP6_GXARRAY_MAX) {
@@ -121,6 +124,7 @@ void mp6_gxarray_register(const void *data, uint32_t byteSize)
         g_entries[g_count].byteSize = byteSize;
         g_entries[g_count].heap = heap;
         g_entries[g_count].tag = tag;
+        g_entries[g_count].immutable = imm;
         g_entries[g_count].next = 0;
         *link = g_count + 1;
         g_count++;
@@ -132,11 +136,40 @@ void mp6_gxarray_register(const void *data, uint32_t byteSize)
      * a new failure mode. */
 }
 
-uint32_t mp6_gxarray_lookup(const void *data)
+void mp6_gxarray_register(const void *data, uint32_t byteSize)
 {
+    mp6_gxarray_register_ex(data, byteSize, 0);
+}
+
+uint32_t mp6_gxarray_lookup_ex(const void *data, int *outImmutable)
+{
+    if (outImmutable) *outImmutable = 0;
     if (!data) {
         return 0;
     }
     int index = *mp6_gxarray_link(data);
-    return index ? g_entries[index - 1].byteSize : 0;
+    if (!index) {
+        return 0;
+    }
+    if (outImmutable) {
+        *outImmutable = g_entries[index - 1].immutable ? 1 : 0;
+    }
+    return g_entries[index - 1].byteSize;
+}
+
+uint32_t mp6_gxarray_lookup(const void *data)
+{
+    return mp6_gxarray_lookup_ex(data, NULL);
+}
+
+void mp6_gxarray_mark_mutable(const void *data, uint32_t byteSize)
+{
+    (void)byteSize;
+    if (!data) {
+        return;
+    }
+    int index = *mp6_gxarray_link(data);
+    if (index && g_entries[index - 1].immutable) {
+        g_entries[index - 1].immutable = 0;
+    }
 }

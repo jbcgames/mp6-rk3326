@@ -268,6 +268,10 @@ uint32_t mp6_heap_pointer_tag(const void *ptr);
 void mp6_aurora_record_max_texture_dimension_2d(int dimension);
 int mp6_aurora_queried_max_texture_dimension_2d(void);
 
+/* RK3326 30 FPS render / 60.00 Hz locked logic helpers */
+int mp6_rk3326_skip_draw_active(void);
+int mp6_rk3326_wipe_active(void);
+
 #ifdef __cplusplus
 }
 #endif

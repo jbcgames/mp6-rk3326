@@ -4,6 +4,9 @@
 +#include "game/mic.h"
 +#include "game/hsfex.h"
 +#include "mp6_window.h"
+@@ -191 +194 @@
+-u8 lbl_1_bss_B78[120];
++u8 *lbl_1_bss_B78[30];
 @@ -770 +773 @@
 -    *property = (void *)motionRequest;
 +    *property = (void *)(intptr_t)motionRequest;

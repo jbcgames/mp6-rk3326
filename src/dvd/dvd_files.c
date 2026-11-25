@@ -55,6 +55,9 @@
 #include "mp6_load_trace.h"
 #include "mp6_decode_ahead.h"
 #include "mp6_boot.h" /* mp6_tick_count: scene prefetch recording window */
+#ifdef MP6_USE_NOD_DISC
+#include "mp6_dvd_nod.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -377,6 +380,14 @@ int mp6_dvd_probe_root(char *filesRootOut, size_t n)
     char root[MP6_DVD_PATH_CAP];
     char err[256];
     char *slash, *backslash;
+#ifdef MP6_USE_NOD_DISC
+    if (mp6_dvd_nod_init()) {
+        if (filesRootOut != NULL && mp6_path_copy_checked(filesRootOut, n, "nod://GP6E01/files") != 0) {
+            return 0;
+        }
+        return 1;
+    }
+#endif
     mp6_resolve_dvd_paths();
     if (filesRootOut != NULL &&
         mp6_path_copy_checked(filesRootOut, n, g_resolvedFilesRoot) != 0) {
@@ -552,39 +563,57 @@ static void fst_discard_loaded_data(void)
 
 static void fst_load_once(void)
 {
-    FILE *f;
+    FILE *f = NULL;
     long size = -1;
     char validationError[256];
+    int fromNod = 0;
 
     if (g_fstLoadAttempted) return;
     g_fstLoadAttempted = 1;
 
-    mp6_resolve_dvd_paths();
-    f = mp6_fopen_utf8(g_resolvedFstPath, "rb");
-    if (!f) {
-        fprintf(stderr,
-                "[WARN] dvd_files: couldn't open FST at \"%s\" -- every real-file DVDOpen/"
-                "DVDConvertPathToEntrynum will honestly report \"not found\"\n",
-                g_resolvedFstPath);
-        return;
+#ifdef MP6_USE_NOD_DISC
+    if (mp6_dvd_nod_init()) {
+        size_t nodSize = 0;
+        g_fstData = mp6_dvd_nod_get_fst(&nodSize);
+        if (g_fstData != NULL && nodSize >= 12 && nodSize <= MP6_CONTENT_FST_MAX_BYTES) {
+            size = (long)nodSize;
+            fromNod = 1;
+            mp6_set_resolved_paths("nod://GP6E01/files", "nod://GP6E01/sys/fst.bin");
+        } else {
+            free(g_fstData);
+            g_fstData = NULL;
+        }
     }
-    if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 12 ||
-        size > (long)MP6_CONTENT_FST_MAX_BYTES || fseek(f, 0, SEEK_SET) != 0) {
-        fprintf(stderr, "[WARN] dvd_files: FST at \"%s\" has invalid size/seek (%ld bytes)\n",
-                g_resolvedFstPath, size);
-        fclose(f);
-        return;
-    }
+#endif
 
-    g_fstData = (u8 *)malloc((size_t)size);
-    if (!g_fstData || fread(g_fstData, 1, (size_t)size, f) != (size_t)size) {
-        fprintf(stderr, "[WARN] dvd_files: failed to read FST at \"%s\"\n", g_resolvedFstPath);
-        free(g_fstData);
-        g_fstData = NULL;
+    if (!fromNod) {
+        mp6_resolve_dvd_paths();
+        f = mp6_fopen_utf8(g_resolvedFstPath, "rb");
+        if (!f) {
+            fprintf(stderr,
+                    "[WARN] dvd_files: couldn't open FST at \"%s\" -- every real-file DVDOpen/"
+                    "DVDConvertPathToEntrynum will honestly report \"not found\"\n",
+                    g_resolvedFstPath);
+            return;
+        }
+        if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 12 ||
+            size > (long)MP6_CONTENT_FST_MAX_BYTES || fseek(f, 0, SEEK_SET) != 0) {
+            fprintf(stderr, "[WARN] dvd_files: FST at \"%s\" has invalid size/seek (%ld bytes)\n",
+                    g_resolvedFstPath, size);
+            fclose(f);
+            return;
+        }
+
+        g_fstData = (u8 *)malloc((size_t)size);
+        if (!g_fstData || fread(g_fstData, 1, (size_t)size, f) != (size_t)size) {
+            fprintf(stderr, "[WARN] dvd_files: failed to read FST at \"%s\"\n", g_resolvedFstPath);
+            free(g_fstData);
+            g_fstData = NULL;
+            fclose(f);
+            return;
+        }
         fclose(f);
-        return;
     }
-    fclose(f);
 
     if (!mp6_content_fst_validate(g_fstData, (size_t)size,
                                   validationError, sizeof(validationError))) {
@@ -1045,8 +1074,15 @@ int64_t mp6_dvd_read_entry_now(int32_t entry, void *dst, uint32_t length)
     Mp6HostFile *file;
     int64_t got;
     fst_load_once();
-    if (!g_fstOk || entry <= 0 || g_entryPaths == NULL || g_entryPaths[entry] == NULL ||
-        mp6_path_join_checked(hostPath, sizeof(hostPath), g_resolvedFilesRoot, g_entryPaths[entry]) != 0) {
+    if (!g_fstOk || entry <= 0 || g_entryPaths == NULL || g_entryPaths[entry] == NULL) {
+        return -1;
+    }
+#ifdef MP6_USE_NOD_DISC
+    if (mp6_dvd_nod_is_active()) {
+        return mp6_dvd_nod_read_file_at(entry, dst, length, 0);
+    }
+#endif
+    if (mp6_path_join_checked(hostPath, sizeof(hostPath), g_resolvedFilesRoot, g_entryPaths[entry]) != 0) {
         return -1;
     }
 #ifdef __EMSCRIPTEN__
@@ -1081,6 +1117,9 @@ void mp6_dvd_scene_hint(const char *scene)
         if (env != NULL && env[0] == '0') return;
         fst_load_once();
         if (!g_fstOk) return;
+#ifdef MP6_USE_NOD_DISC
+        if (mp6_dvd_nod_is_active()) { g_scenePrefetch = 0; return; }
+#endif
         if (mp6_host_file_prefetch(NULL, 0, 0)) g_scenePrefetch = 1;
         else if (prefetch_worker_start()) g_scenePrefetch = 2;
         else return;
@@ -1151,14 +1190,18 @@ static int mp6_dvd_is_archive(const char *relpath)
 static BOOL mp6_dvd_open_relpath(const char *relpath, s32 entrynum, DVDFileInfo *fileInfo)
 {
     u32 size;
+    int usingNod = 0;
 
     if (relpath == NULL || relpath[0] == '\0' || fileInfo == NULL) return FALSE;
-    if (disc_file_acquire(relpath, entrynum) == NULL) return FALSE;
+#ifdef MP6_USE_NOD_DISC
+    usingNod = mp6_dvd_nod_is_active();
+#endif
+    if (!usingNod && disc_file_acquire(relpath, entrynum) == NULL) return FALSE;
     size = fst_field2((u32)entrynum); /* the host file's size, checked when it was opened */
 
     memset(fileInfo, 0, sizeof(*fileInfo));
     if (!real_tag(fileInfo, entrynum, size, mp6_dvd_is_archive(relpath))) {
-        disc_file_release(entrynum);
+        if (!usingNod) disc_file_release(entrynum);
         return FALSE;
     }
     fileInfo->startAddr = 0; /* see file header note: no raw ISO, reads are host-file-relative */
@@ -1236,9 +1279,17 @@ BOOL mp6_dvd_read(DVDFileInfo *fileInfo, void *addr, s32 length, s32 offset)
     toRead = avail < (u32)length ? avail : (size_t)length;
 
     uint64_t traceStart = mp6_load_trace_begin();
-    int64_t got = toRead > 0
-        ? mp6_host_file_read_at(g_discFiles[g_openReal[idx].entry].file, addr, toRead, (uint64_t)offset)
-        : 0;
+    int64_t got = 0;
+    if (toRead > 0) {
+#ifdef MP6_USE_NOD_DISC
+        if (mp6_dvd_nod_is_active()) {
+            got = mp6_dvd_nod_read_file_at(g_openReal[idx].entry, addr, toRead, (uint64_t)offset);
+        } else
+#endif
+        {
+            got = mp6_host_file_read_at(g_discFiles[g_openReal[idx].entry].file, addr, toRead, (uint64_t)offset);
+        }
+    }
     mp6_load_trace_end(traceStart, MP6_LOAD_DVD, got > 0 ? (uint64_t)got : 0);
     if (got != (int64_t)toRead) {
         fprintf(stderr, "[WARN] dvd_files: short read (wanted %zu bytes at offset %d)\n", toRead, offset);

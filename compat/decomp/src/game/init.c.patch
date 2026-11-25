@@ -1,8 +1,9 @@
 --- a/src/game/init.c
 +++ b/src/game/init.c
-@@ -8,0 +9 @@
+@@ -8,0 +9,2 @@
 +#include "mp6_widescreen.h" /* widescreen support */
-@@ -47,3 +48,44 @@
++#include "mp6_boot.h"
+@@ -47,3 +49,44 @@
 -// Called once by main before game systems start; initializes video, heaps, and services. On
 -// non-MPAL systems, a reset with progressive mode and DTV active overrides the requested mode with
 -// 480p.
@@ -50,7 +51,7 @@
 +    VIConfigure(RenderMode);
 +}
 +
-@@ -61,0 +104,7 @@
+@@ -61,0 +105,7 @@
 +    /* Establishes the wide RenderMode as early as physically possible --
 +     * before InitGX() (a few lines below) ever reads RenderMode->fbWidth
 +     * for the boot-time GXSetViewport/GXSetScissor calls -- so there is no
@@ -58,3 +59,21 @@
 +     * per-tick refresh (aurora_bridge.c's VIWaitForRetrace) covers every
 +     * frame after this one, including a live interactive resize. */
 +    mp6_widescreen_apply_render_width(mp6_widescreen_render_width());
+@@ -188,0 +239,3 @@
++    if(mp6_rk3326_skip_draw_active()) {
++        return;
++    }
+@@ -203,0 +257,13 @@
++    if(mp6_rk3326_skip_draw_active()) {
++        if(minimumVcount != 0) {
++            retraceDistance = VIGetRetraceCount()-retraceCount;
++            if(worstVcount < retraceDistance) {
++                worstVcount = retraceDistance;
++            }
++            while(VIGetRetraceCount()-retraceCount < minimumVcount-1) {
++                VIWaitForRetrace();
++            }
++        }
++        VIWaitForRetrace();
++        return;
++    }

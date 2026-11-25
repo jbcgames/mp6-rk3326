@@ -8,6 +8,7 @@
 #include <dolphin/gx.h>
 #include <dolphin/mtx.h>
 #include <game/gamework.h>
+#include "mp6_gxarray_registry.h"
 
 #ifdef MP6_HEADLESS_BUILD
 #include "mp6_shim_log.h"
@@ -123,7 +124,7 @@ void PSMTXQuat(Mtx m, const Quaternion *q)
     m[2][0] = xz - wy;          m[2][1] = yz + wx;          m[2][2] = 1.0f - (xx + yy); m[2][3] = 0.0f;
 }
 
-#ifdef MP6_HEADLESS_BUILD
+#if defined(MP6_HEADLESS_BUILD) && !defined(MP6_HAS_AURORA_MTX)
 /* These SDK vector operations are supplied by Aurora in graphical builds.
  * Keep the CPU-only backend's results real, including aliased destinations.
  * C_VECReflect follows src/dolphin/mtx/vec.c's normalization sequence. */
@@ -171,7 +172,68 @@ void C_QUATRotAxisRad(Quaternion *q, const Vec *axis, f32 rad)
     q->z = axis->z * scale;
     q->w = cosf(half);
 }
+#endif
 
+#if defined(MP6_HEADLESS_BUILD) && defined(MP6_HAS_AURORA_MTX)
+/* Headless RK3326 links libaurora_mtx.a for real C_MTX* / C_VEC* / C_QUAT* math.
+ * Forward the GameCube PS* ABI names to Aurora's C_* implementations, matching
+ * src/gx/aurora_bridge.c so weak stubs in src/null/shims_generated.c are overridden. */
+#undef PSMTXIdentity
+#undef PSMTXCopy
+#undef PSMTXConcat
+#undef PSMTXInverse
+#undef PSMTXInvXpose
+#undef PSMTXReorder
+#undef PSMTXTrans
+#undef PSMTXTransApply
+#undef PSMTXScale
+#undef PSMTXRotRad
+#undef PSMTXRotAxisRad
+#undef PSMTXMultVec
+#undef PSMTXMultVecArray
+#undef PSMTXMultVecSR
+#undef PSMTXMultVecArraySR
+#undef PSMTXROMultVecArray
+#undef PSVECAdd
+#undef PSVECSubtract
+#undef PSVECScale
+#undef PSVECDotProduct
+#undef PSVECCrossProduct
+
+void PSMTXIdentity(Mtx m) { C_MTXIdentity(m); }
+void PSMTXCopy(const Mtx src, Mtx dst) { C_MTXCopy(src, dst); }
+void PSMTXConcat(const Mtx a, const Mtx b, Mtx ab) { C_MTXConcat(a, b, ab); }
+u32 PSMTXInverse(const Mtx src, Mtx inv) { return C_MTXInverse(src, inv); }
+u32 PSMTXInvXpose(const Mtx src, Mtx invX) { return C_MTXInvXpose(src, invX); }
+void PSMTXReorder(const Mtx src, ROMtx dest) { C_MTXReorder(src, dest); }
+void PSMTXTrans(Mtx m, f32 xT, f32 yT, f32 zT) { C_MTXTrans(m, xT, yT, zT); }
+void PSMTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT) {
+    C_MTXTransApply(src, dst, xT, yT, zT);
+}
+void PSMTXScale(Mtx m, f32 xS, f32 yS, f32 zS) { C_MTXScale(m, xS, yS, zS); }
+void PSMTXRotRad(Mtx m, char axis, f32 rad) { C_MTXRotRad(m, axis, rad); }
+void PSMTXRotAxisRad(Mtx m, const Vec *axis, f32 rad) { C_MTXRotAxisRad(m, axis, rad); }
+void PSMTXMultVec(const Mtx m, const Vec *src, Vec *dst) { C_MTXMultVec(m, src, dst); }
+void PSMTXMultVecArray(const Mtx m, const Vec *srcBase, Vec *dstBase, u32 count) {
+    C_MTXMultVecArray(m, srcBase, dstBase, count);
+}
+void PSMTXMultVecSR(const Mtx m, const Vec *src, Vec *dst) { C_MTXMultVecSR(m, src, dst); }
+void PSMTXMultVecArraySR(const Mtx m, const Vec *srcBase, Vec *dstBase, u32 count) {
+    for (u32 i = 0; i < count; ++i) {
+        C_MTXMultVecSR(m, &srcBase[i], &dstBase[i]);
+    }
+}
+void PSMTXROMultVecArray(const ROMtx m, const Vec *srcBase, Vec *dstBase, u32 count) {
+    C_MTXROMultVecArray(m, srcBase, dstBase, count);
+}
+void PSVECAdd(const Vec *a, const Vec *b, Vec *ab) { C_VECAdd(a, b, ab); }
+void PSVECSubtract(const Vec *a, const Vec *b, Vec *a_b) { C_VECSubtract(a, b, a_b); }
+void PSVECScale(const Vec *src, Vec *dst, f32 scale) { C_VECScale(src, dst, scale); }
+f32 PSVECDotProduct(const Vec *a, const Vec *b) { return C_VECDotProduct(a, b); }
+void PSVECCrossProduct(const Vec *a, const Vec *b, Vec *axb) { C_VECCrossProduct(a, b, axb); }
+#endif
+
+#ifdef MP6_HEADLESS_BUILD
 void GXNormal3f32(f32 x, f32 y, f32 z)
 {
     (void)x; (void)y; (void)z;
@@ -194,21 +256,25 @@ void aurora_texture_sources_written(const void *begin, const void *end);
  * mowed lawn) is converted again from the new bytes at its next draw. */
 void DCFlushRange(void *addr, u32 nBytes)
 {
+    mp6_gxarray_mark_mutable(addr, nBytes);
     aurora_texture_sources_written(addr, (const char *)addr + nBytes);
 }
 
 void DCFlushRangeNoSync(void *addr, u32 nBytes)
 {
+    mp6_gxarray_mark_mutable(addr, nBytes);
     aurora_texture_sources_written(addr, (const char *)addr + nBytes);
 }
 
 void DCStoreRange(void *addr, u32 nBytes)
 {
+    mp6_gxarray_mark_mutable(addr, nBytes);
     aurora_texture_sources_written(addr, (const char *)addr + nBytes);
 }
 
 void DCStoreRangeNoSync(void *addr, u32 nBytes)
 {
+    mp6_gxarray_mark_mutable(addr, nBytes);
     aurora_texture_sources_written(addr, (const char *)addr + nBytes);
 }
 #endif

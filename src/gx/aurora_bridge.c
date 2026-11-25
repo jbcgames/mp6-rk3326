@@ -78,6 +78,9 @@
 #include <aurora/gfx.h> /* aurora_pipeline_stats_take (MP6-PIPE lines) */
 
 #include <dolphin/gx.h>
+#ifdef MP6_RK3326
+#include <dolphin/gx/GXAurora.h>
+#endif
 #include <dolphin/vi.h>
 #include <dolphin/mtx.h>
 #include <dolphin/pad.h>
@@ -138,6 +141,7 @@
                       * than getting a seam surface. */
 #else
 #include <sched.h> /* sched_yield for the throttle's non-aarch64 spin fallback */
+#include <unistd.h> /* _exit */
 #endif /* _WIN32 */
 
 #ifdef __EMSCRIPTEN__
@@ -486,7 +490,8 @@ static void mp6_gx_array_slots_grow_for_draw(u16 nverts)
 
 void mp6_GXSetArray3(GXAttr attr, void *data, u8 stride)
 {
-    uint32_t realSize = mp6_gxarray_lookup(data);
+    int isImmutable = 0;
+    uint32_t realSize = mp6_gxarray_lookup_ex(data, &isImmutable);
     MP6GxArraySlot *slot = mp6_gx_array_slot_get(attr);
     /* Sprite/window arrays allocated in HuMem have a real bound too. Do not
      * infer their allocation size from a later, unrelated primitive count. */
@@ -498,6 +503,12 @@ void mp6_GXSetArray3(GXAttr attr, void *data, u8 stride)
         /* Exact size from the HSF loader's registry -- authoritative. */
         MP6_LOG_ONCE("GX", "GXSetArray (real size, see mp6_gxarray_registry.h)");
         mp6_arrayprobe_log_setarray(attr, data, stride, /*path=REGISTRY*/0, realSize);
+#ifdef MP6_RK3326
+        if (isImmutable) {
+            GXSetArrayExt(attr, data, realSize, stride, /*leMode=*/2);
+            return;
+        }
+#endif
         GXSetArray(attr, data, realSize, stride, /*le=*/true);
         return;
     }
@@ -1091,6 +1102,28 @@ static int mp6_gamepad_stick_click_held(void)
     return held;
 }
 
+#ifdef MP6_RK3326
+static void mp6_clean_shutdown_exit(const char *reason);
+
+/* Select + Start (Back + Start) on any open gamepad exits cleanly on handhelds. */
+static int mp6_gamepad_exit_chord_held(void)
+{
+    int count = 0, i, held = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    if (ids == NULL) return 0;
+    for (i = 0; i < count && !held; i++) {
+        SDL_Gamepad *pad = SDL_GetGamepadFromID(ids[i]);
+        if (pad != NULL &&
+            SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK) &&
+            SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START)) {
+            held = 1;
+        }
+    }
+    SDL_free(ids);
+    return held;
+}
+#endif
+
 static void mp6_pump_keyboard_to_pad(void)
 {
     int numKeys = 0;
@@ -1164,6 +1197,11 @@ static void mp6_pump_keyboard_to_pad(void)
     mp6_mic_set_talk_button(MP6_MIC_TALK_KEYBOARD,
                             keys != NULL && SDL_SCANCODE_M < numKeys && keys[SDL_SCANCODE_M]);
     mp6_mic_set_talk_button(MP6_MIC_TALK_GAMEPAD, mp6_gamepad_stick_click_held());
+#ifdef MP6_RK3326
+    if (mp6_gamepad_exit_chord_held()) {
+        mp6_clean_shutdown_exit("Select+Start exit");
+    }
+#endif
     status.button |= g_padKeyLatch;
     g_padKeyLatch = 0;
     status.button |= mp6_input_script_advance();
@@ -1318,8 +1356,18 @@ static void mp6_clean_shutdown_exit(const char *reason)
         extern void mp6_launcher_ui_teardown(void);
         mp6_launcher_ui_teardown();
     }
+#ifdef MP6_RK3326
+    {
+        extern void mp6_audio_out_shutdown(void);
+        mp6_audio_out_shutdown();
+    }
+    aurora_shutdown();
+    fflush(NULL);
+    _exit(0);
+#else
     aurora_shutdown();
     exit(0);
+#endif
 }
 
 /* ---------------------------------------------------------------------
@@ -1660,12 +1708,9 @@ static void mp6_tick_throttle_wait(void)
         return;
     }
     if (g_tickNextDeadline == 0) {
-        /* First throttled tick: anchor the schedule one period out and let
-         * this tick through immediately -- there is no meaningful "previous
-         * tick" to pace against yet. */
-        if (!mp6_tick_deadline_add(now, g_tickPeriodNs, &g_tickNextDeadline)) {
-            mp6_tick_throttle_overflow();
-        }
+        /* First throttled tick: anchor the schedule at now so the next tick
+         * gets one full period. */
+        g_tickNextDeadline = now;
         return;
     }
     if (!mp6_tick_deadline_add(g_tickNextDeadline, g_tickPeriodNs,
@@ -1676,11 +1721,9 @@ static void mp6_tick_throttle_wait(void)
     if (now > g_tickNextDeadline &&
         now - g_tickNextDeadline > (int64_t)MP6_TICK_RESNAP_PERIODS * g_tickPeriodNs) {
         /* Late by more than the resnap budget (debugger pause, load stall,
-         * window drag): re-anchor rather than fast-forward -- see the
-         * section comment's LATE/RESNAP RULE. */
-        if (!mp6_tick_deadline_add(now, g_tickPeriodNs, &g_tickNextDeadline)) {
-            mp6_tick_throttle_overflow();
-        }
+         * window drag): re-anchor at now rather than fast-forwarding or
+         * adding an extra period on the next tick. */
+        g_tickNextDeadline = now;
         return; /* already past even the NEW deadline's start point -- run now */
     }
     {
@@ -3116,6 +3159,13 @@ static void mp6_dispatch_aurora_events(const AuroraEvent *event)
             mp6_clean_shutdown_exit("window closed");
         }
         if (event->type == AURORA_SDL_EVENT) {
+#ifdef MP6_RK3326
+            if (event->sdl.type == SDL_EVENT_KEY_DOWN &&
+                !event->sdl.key.repeat &&
+                event->sdl.key.scancode == SDL_SCANCODE_ESCAPE) {
+                mp6_clean_shutdown_exit("ESC exit");
+            }
+#endif
             mp6_latch_key_down_event(&event->sdl);
             mp6_latch_savestate_key_event(&event->sdl);
             mp6_latch_menu_key_event(&event->sdl); /* F10 in-game menu toggle */
@@ -3187,6 +3237,28 @@ static void mp6_frame_gate_idle(void *user)
     mp6_host_sleep_ns(1000000ull);
 }
 #endif
+
+static int g_rkSkipDrawThisTick = 0;
+static int g_rkLastWipeWait = -1;
+
+int mp6_rk3326_skip_draw_active(void)
+{
+    return g_rkSkipDrawThisTick;
+}
+
+static int mp6_rk3326_render_skip_enabled(void)
+{
+#ifdef MP6_RK3326
+    static int s_enabled = -1;
+    if (s_enabled < 0) {
+        const char *env = getenv("MP6_RENDER_SKIP");
+        s_enabled = (env != NULL && env[0] == '0') ? 0 : 1;
+    }
+    return s_enabled;
+#else
+    return 0;
+#endif
+}
 
 void VIWaitForRetrace(void)
 {
@@ -3315,8 +3387,37 @@ void VIWaitForRetrace(void)
 #ifndef __ANDROID__
     {
         int64_t tBegin = (int64_t)mp6_host_monotonic_ns();
+#ifdef MP6_RK3326
+        static int s_ticksSinceDraw = 2;
+        int wipeActive = mp6_rk3326_wipe_active();
+        if (wipeActive != g_rkLastWipeWait) {
+            extern void aurora_pipeline_cache_set_wait(_Bool enabled);
+            aurora_pipeline_cache_set_wait(wipeActive ? (_Bool)1 : (_Bool)0);
+            g_rkLastWipeWait = wipeActive;
+        }
+        int skipThisTick = 0;
+        if (mp6_rk3326_render_skip_enabled()) {
+            int forceDraw = (s_ticksSinceDraw >= 3) ||
+                            wipeActive ||
+                            (access("/tmp/mp6_screenshot.req", F_OK) == 0);
+            if (!forceDraw) {
+                int behind = (g_tickPeriodNs > 0 && g_tickNextDeadline > 0 && tBegin > g_tickNextDeadline);
+                skipThisTick = (s_ticksSinceDraw < 2) || behind;
+            }
+        }
+        g_rkSkipDrawThisTick = skipThisTick;
+        if (skipThisTick) {
+            s_ticksSinceDraw++;
+            frameBegan = 0;
+        } else {
+            s_ticksSinceDraw = 1;
+            if (mp6_fi_smooth_hide_tick() | mp6_tick_quick_play_hide()) aurora_hide_next_frame();
+            frameBegan = aurora_begin_frame() ? 1 : 0;
+        }
+#else
         if (mp6_fi_smooth_hide_tick() | mp6_tick_quick_play_hide()) aurora_hide_next_frame(); /* Unlocked FPS smooth mode; Quick Party frame budget */
         frameBegan = aurora_begin_frame() ? 1 : 0;
+#endif
 #ifdef __EMSCRIPTEN__
         /* A browser tick with no frame open still runs the game, and every
          * GX call it makes stays queued in Aurora's fifo until a frame
@@ -3861,7 +3962,11 @@ void mp6_GXCallDisplayList(const void *list, u32 nbytes)
         mp6_draw_hide_begin(drawIdx, ret, "GXCallDisplayList");
     }
     if (mp6_console_stats_active) mp6_console_note_dl_call(nbytes); /* replayed DL bytes */
+#ifdef MP6_RK3326
+    GXCallStaticDisplayList(list, nbytes);
+#else
     GXCallDisplayList(list, nbytes);
+#endif
     if (hidden) {
         mp6_draw_hide_end();
     }

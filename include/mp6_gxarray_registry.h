@@ -41,7 +41,10 @@ extern "C" {
 #endif
 
 void mp6_gxarray_register(const void *data, uint32_t byteSize);
+void mp6_gxarray_register_ex(const void *data, uint32_t byteSize, int immutable);
+void mp6_gxarray_mark_mutable(const void *data, uint32_t byteSize);
 uint32_t mp6_gxarray_lookup(const void *data);
+uint32_t mp6_gxarray_lookup_ex(const void *data, int *outImmutable);
 /* Immediate, exact-byte binding for arrays embedded in particle allocations.
  * No persistent registration: each draw owns the span and rebinds it. This
  * also retires the attribute's previous learned-size hint. */

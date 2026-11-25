@@ -95,6 +95,85 @@ ANDROID_DEVICE_BASE = "/data/local/tmp/mp6"
 ANDROID_DVD_FILES_ROOT = ANDROID_DEVICE_BASE + "/GP6E01/files"
 ANDROID_DVD_FST_PATH = ANDROID_DEVICE_BASE + "/GP6E01/sys/fst.bin"
 
+# ---------------------------------------------------------------------------
+# `--target aarch64-rk3326` (Anbernic RG351 / R36S / Powkiddy RGB20S / etc.)
+# Cortex-A35, Linux 4.4.189 aarch64 glibc sysroot, OpenGL ES 3.0 + KMSDRM,
+# direct boot (MP6_NO_RMLUI=1, MP6_NO_AO=1), direct RVZ/ISO streaming via nod,
+# and zero disc bytes compiled in (MP6_NO_DISC_ASSETS=1).
+# ---------------------------------------------------------------------------
+RK3326_TRIPLE = "aarch64-linux-gnu"
+RK3326_CLANG = os.environ.get("RK3326_CLANG", "/usr/bin/clang-21")
+RK3326_CLANGXX = os.environ.get("RK3326_CLANGXX", "/usr/bin/clang++-21")
+RK3326_SYSROOT = os.environ.get("RK3326_SYSROOT", "/opt/rk3326-sysroot")
+RK3326_BUILD_DIR = os.path.join(BUILD_DIR, "rk3326")
+RK3326_OBJ_DIR = os.path.join(RK3326_BUILD_DIR, "obj")
+RK3326_MSL_OVERRIDE = os.path.join(RK3326_BUILD_DIR, "msl_override")
+RK3326_PATCHED_INCLUDE = os.path.join(RK3326_BUILD_DIR, "patched_include")
+RK3326_INC_PLACEHOLDERS = os.path.join(RK3326_BUILD_DIR, "inc_placeholders")
+RK3326_AURORA_SOURCE = os.path.join(NATIVE_ROOT, "third_party", "aurora-gles")
+RK3326_AURORA_INCLUDE = os.path.join(RK3326_AURORA_SOURCE, "include")
+RK3326_AURORA_BUILD = os.path.join(BUILD_DIR, "rk3326-aurora")
+RK3326_PAPERCUT_DEPS = os.environ.get(
+    "RK3326_PAPERCUT_DEPS", "/mnt/f/Laptop/Port/paper-cut/build-aarch64/_deps"
+)
+RK3326_SDL3_DIR = os.environ.get("RK3326_SDL3_DIR", "/home/jbcgames/sdl3-shim")
+RK3326_NOD_INCLUDE = os.path.join(RK3326_PAPERCUT_DEPS, "nod_prebuilt-src", "include")
+RK3326_NOD_LIB = os.path.join(RK3326_PAPERCUT_DEPS, "nod_prebuilt-src", "lib", "libnod.a")
+RK3326_DVD_FILES_ROOT = "./GP6E01/files"
+RK3326_DVD_FST_PATH = "./GP6E01/sys/fst.bin"
+
+
+def _find_rk3326_libc_dir(name):
+    clang_intrinsics = ("float.h", "stdarg.h", "stddef.h")
+    candidates = []
+    if name in clang_intrinsics:
+        for d in sorted(glob.glob("/usr/lib/clang/*/include"), reverse=True):
+            candidates.append(d)
+    candidates += [
+        os.path.join(RK3326_SYSROOT, "usr", "include", "aarch64-linux-gnu"),
+        os.path.join(RK3326_SYSROOT, "usr", "include"),
+    ]
+    for d in candidates:
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def patch_rk3326_inc_placeholders(dst_dir):
+    """Generate zero-filled .inc placeholders so no disc assets are baked into binaries."""
+    os.makedirs(dst_dir, exist_ok=True)
+    specs = {
+        "ank8x8_4b.inc": "u8 ank8x8_4b[0x2000] = {0};\n",
+        "Ascii8x8_1bpp.inc": "static const u8 Ascii8x8_1bpp[0x800] = {0};\n",
+        "refMapData0.inc": "u8 refMapData0[0x1240] = {0};\n",
+        "refMapData1.inc": "u8 refMapData1[0x1100] = {0};\n",
+        "refMapData2.inc": "u8 refMapData2[0x2080] = {0};\n",
+        "refMapData3.inc": "u8 refMapData3[0x2080] = {0};\n",
+        "refMapData4.inc": "u8 refMapData4[0x2080] = {0};\n",
+        "toonMapData.inc": "u8 toonMapData[0x880] = {0};\n",
+        "toonMapData2.inc": "u8 toonMapData2[0x1080] = {0};\n",
+        "hiliteData.inc": "u8 hiliteData[0x480] = {0};\n",
+        "hiliteData2.inc": "u8 hiliteData2[0x480] = {0};\n",
+        "hiliteData3.inc": "u8 hiliteData3[0x480] = {0};\n",
+        "hiliteData4.inc": "u8 hiliteData4[0x480] = {0};\n",
+        "mgdata.inc": "MGDATA MgDataTbl[83] = {{0}};\n",
+        "coveropen_en.inc": "static u8 coveropen_en[0x1384] = {0};\n",
+        "fatalerror_en.inc": "static u8 fatalerror_en[0x1384] = {0};\n",
+        "loading_en.inc": "static u8 loading_en[0x1384] = {0};\n",
+        "nodisc_en.inc": "static u8 nodisc_en[0x1384] = {0};\n",
+        "retryerror_en.inc": "static u8 retryerror_en[0x1384] = {0};\n",
+        "wrongdisc_en.inc": "static u8 wrongdisc_en[0x1384] = {0};\n",
+        "nintendoData.inc": "u8 nintendoData[0x3080] = {0};\n",
+        "warningData.inc": "u32 warningData[0x4C80 / 4] = {0};\n",
+        "warningPressStartData.inc": "u32 warningPressStartData[0x910 / 4] = {0};\n",
+    }
+    for fname, body in specs.items():
+        _write_if_changed(
+            os.path.join(dst_dir, fname),
+            "/* Auto-generated zero placeholder (MP6_NO_DISC_ASSETS=1) */\n" + body,
+        )
+
 
 def _find_ndk_root():
     """Select only the audited r27d NDK; never let "newest" change the ABI."""
@@ -689,6 +768,113 @@ def _resolve_android_aurora_link_items():
     return out
 
 
+def rk3326_common_flags():
+    return [
+        "--target=" + RK3326_TRIPLE,
+        "--gcc-toolchain=/usr",
+        "--sysroot=" + RK3326_SYSROOT,
+        "-mcpu=cortex-a35",
+        "-g",
+        "-fno-PIE",
+        "-funsigned-char",
+        "-fcommon",
+        "-fwrapv",
+        "-D_GNU_SOURCE",
+        "-DTARGET_PC",
+        "-DMP6_LEAKHUNT_DEBUG",
+        "-DMP6_NO_DISC_ASSETS=1",
+        "-DMP6_USE_NOD_DISC=1",
+        "-DMP6_RK3326=1",
+        "-w",
+        "-Wno-error=implicit-function-declaration",
+        "-Wno-error=implicit-int",
+        "-Wno-error=int-conversion",
+        "-Wno-error=incompatible-pointer-types",
+        "-Wno-error=incompatible-function-pointer-types",
+        "-I", RK3326_MSL_OVERRIDE,
+        "-I", os.path.join(PATCHED_SRC_DIR, "include"),
+        "-I", RK3326_PATCHED_INCLUDE,
+        "-I", RK3326_INC_PLACEHOLDERS,
+        "-I", DECOMP_INCLUDE,
+        "-I", SHIM_INCLUDE,
+        "-I", HOST_INCLUDE,
+        "-isystem", os.path.join(RK3326_SYSROOT, "usr", "include", "aarch64-linux-gnu"),
+        "-include", "dolphin_compat.h",
+        f'-DMP6_DVD_FILES_ROOT="{RK3326_DVD_FILES_ROOT}"',
+        f'-DMP6_DVD_FST_PATH="{RK3326_DVD_FST_PATH}"',
+        "-D__declspec(x)=__attribute__((x))",
+    ]
+
+
+def rk3326_aurora_flags():
+    return [
+        "--target=" + RK3326_TRIPLE,
+        "--gcc-toolchain=/usr",
+        "--sysroot=" + RK3326_SYSROOT,
+        "-mcpu=cortex-a35",
+        "-g",
+        "-fno-PIE",
+        "-std=gnu11",
+        "-D_GNU_SOURCE",
+        "-I", SHIM_INCLUDE,
+        "-I", HOST_INCLUDE,
+        "-isystem", os.path.join(RK3326_SYSROOT, "usr", "include", "aarch64-linux-gnu"),
+        "-I", RK3326_AURORA_INCLUDE,
+        "-I", os.path.join(RK3326_PAPERCUT_DEPS, "fmt-src", "include"),
+        "-I", os.path.join(RK3326_PAPERCUT_DEPS, "xxhash-src", "cmake_unofficial", ".."),
+        "-I", os.path.join(RK3326_PAPERCUT_DEPS, "imgui-src"),
+        "-isystem", os.path.join(RK3326_SDL3_DIR, "include"),
+        "-DAURORA",
+        "-DAURORA_ENABLE_GX",
+        "-DIMGUI_ENABLE_FREETYPE",
+        '-DIMGUI_USER_CONFIG="aurora/imgui_config.h"',
+        "-DTARGET_PC",
+        "-DMP6_NO_DISC_ASSETS=1",
+        "-DMP6_USE_NOD_DISC=1",
+        "-DMP6_RK3326=1",
+        "-DMP6_NO_RMLUI=1",
+        "-DMP6_NO_AO=1",
+    ]
+
+
+def _resolve_rk3326_aurora_link_items():
+    items = [
+        "libaurora_main.a",
+        "libaurora_pad.a",
+        "libaurora_si.a",
+        "libaurora_card.a",
+        "libaurora_mtx.a",
+        "libaurora_core.a",
+        "libaurora_gx.a",
+        "libaurora_vi.a",
+        "libaurora_dvd.a",
+        "libaurora_pad.a",
+        "libaurora_si.a",
+        "libaurora_gx.a",
+        "libaurora_core.a",
+        "_deps/png-build/libpng16.so.16",
+        "_deps/fmt-build/libfmt.a",
+        "_deps/xxhash-build/libxxhash.a",
+        *_RMLUI_ABSEIL_LINK_HEAD,
+        "-lrt",
+        *_RMLUI_ABSEIL_LINK_TAIL,
+        "extern/libsqlite3.a",
+        "_deps/tracy-build/libTracyClient.a",
+        "extern/libimgui.a",
+        "extern/libimgui_backends.a",
+        "extern/libimgui.a",
+        "extern/libimgui_backends.a",
+        "_deps/freetype-build/libfreetype.a",
+    ]
+    out = []
+    for item in items:
+        if item.startswith("-"):
+            out.append(item)
+        else:
+            out.append(os.path.normpath(os.path.join(RK3326_AURORA_BUILD, item)).replace("\\", "/"))
+    return out
+
+
 def _require_aurora_artifact_stamp(profile, items):
     if NATIVE_ROOT not in sys.path:
         sys.path.insert(0, NATIVE_ROOT)
@@ -790,11 +976,24 @@ def patch_msl_override(dst_dir=None, find_real=None, libc_desc="zig's bundled li
             )
         else:
             real_posix = real.replace("\\", "/")
+            extra_math = ""
+            if name == "math.h" and find_real is _find_rk3326_libc_dir:
+                extra_math = (
+                    "#ifndef M_PI\n"
+                    "#define M_PI 3.14159265358979323846\n"
+                    "#endif\n"
+                    "#ifndef M_PI_2\n"
+                    "#define M_PI_2 1.57079632679489661923\n"
+                    "#endif\n"
+                    "#ifndef M_PI_4\n"
+                    "#define M_PI_4 0.78539816339744830962\n"
+                    "#endif\n"
+                )
             content = (
                 f"/* MP6 native port: forces the REAL system {name} ({libc_desc}) instead "
                 f"of the decomp's own tiny vendored MSL-era include/{name} stub. See "
                 f"tools/build.py's patch_msl_override(). */\n"
-                f'#include "{real_posix}"\n'
+                f'#include "{real_posix}"\n' + extra_math
             )
         _write_if_changed(dst, content)
 
@@ -832,7 +1031,14 @@ def patch_msl_override(dst_dir=None, find_real=None, libc_desc="zig's bundled li
             "macros by copy-paste mistake, silently link-breaking 3 unrelated "
             "files). */\n"
         )
-        _write_if_changed(dst, header_note + patched)
+        extra_humath = ""
+        if find_real is _find_rk3326_libc_dir:
+            extra_humath = (
+                "\n#ifndef M_PI\n"
+                "#define M_PI 3.14159265358979323846\n"
+                "#endif\n"
+            )
+        _write_if_changed(dst, header_note + patched + extra_humath)
     else:
         print("[WARN] patch_msl_override: couldn't find the real math.h for the humath.h shadow")
 
@@ -1733,6 +1939,10 @@ HOST_STATE_SECTION_SOURCES = {
     "src/os/savestate.c",
     # The Android host backend (the android row's swap for host_win32.c).
     "src/host/host_android.c",
+    "src/host/host_linux.c",
+    "src/dvd/dvd_nod.c",
+    "src/dvd/dvd_dol_assets.c",
+    "src/gx/ui/launcher_rk3326.c",
     # The browser host (the web build's swap for host_android.c) and its
     # content provider: caches, paths and the savestate layout table.
     "src/host/host_emscripten.c",
@@ -2338,7 +2548,7 @@ def native_rel_sources():
     return sources
 
 
-def collect_units(headless, coro_fibers=False, android=False):
+def collect_units(headless, coro_fibers=False, android=False, rk3326=False):
     """Returns a list of (abs_src_path, extra_flags, obj_name, flavor) --
     `flavor` picks the BASE flag set in compile_one(): "common" ->
     COMMON_FLAGS (decomp -I's, -include dolphin_compat.h -- game/REL
@@ -2369,44 +2579,34 @@ def collect_units(headless, coro_fibers=False, android=False):
         abs_path = resolve_source(rel)
         units.append((abs_path, flags, obj_name, "common"))
 
-    # Platform sources: mode-suffixed obj names (NOT shared with the other
-    # mode's build) since their CONTENT depends on which flags/macros this
-    # invocation passes -- unlike game/REL sources, which compile to
-    # byte-identical objects in both modes (TARGET_PC, the patched headers,
-    # and dolphin_compat.h are all unconditional now) and so keep sharing
-    # plain "plat_"-prefixed names safely. Using distinct names for the
-    # mode-dependent files is what lets needs_rebuild()'s plain mtime check
-    # stay correct even when switching between `--headless` and the default
-    # build back and forth without a --clean in between.
-    # The coro backend is a compile-time choice. Default = the arena-backed
-    # minicoro backend (src/host/coro_arena.c); --coro-fibers = the
-    # Win32 fiber backend (host_win32.c), an A/B lever. The define reaches
-    # every PLATFORM_SOURCES_COMMON/shims TU via headless_flags (only host_win32.c
-    # and coro_arena.c actually read it; the rest ignore it harmlessly), and
-    # the "_corofib" obj/exe suffix keeps the two backends' objects from
-    # ever aliasing when switching without a --clean. The DEFAULT build's
-    # object names are unchanged (coro_suffix=""), so it is the minicoro
-    # backend that ships.
     coro_suffix = "_corofib" if coro_fibers else ""
     coro_flags = ["-DMP6_CORO_FIBERS"] if coro_fibers else []
     mode_suffix = ("_headless" if headless else "_aurora") + coro_suffix
     headless_flags = (["-DMP6_HEADLESS_BUILD"] if headless else []) + coro_flags
     for rel in PLATFORM_SOURCES_COMMON:
         if android and rel == "src/host/host_win32.c":
-            rel = "src/host/host_android.c"  # the one backend swap (see docstring)
+            rel = "src/host/host_android.c"
+        elif rk3326 and rel == "src/host/host_win32.c":
+            rel = "src/host/host_linux.c"
         abs_path = os.path.join(NATIVE_ROOT, rel.replace("/", os.sep))
         base = os.path.basename(abs_path).replace(".c", "")
         flags = list(headless_flags)
         if not headless and rel == "src/gx/console/console_stats.c":
-            # The pure-C stats view consumes Aurora's public timestamp ABI.
-            # Keep original SDK headers first; only this TU needs this include.
-            flags += ["-idirafter", AURORA_INCLUDE]
+            aurora_inc = RK3326_AURORA_INCLUDE if rk3326 else AURORA_INCLUDE
+            flags += ["-idirafter", aurora_inc]
         units.append((abs_path, flags, f"plat_{base}{mode_suffix}.o", "common"))
 
-    # shims_generated.c (--headless) vs shims_generated_aurora.c (default) --
-    # see tools/gen_shims.py's OUT_FILE_AURORA comment: a real source-file
-    # difference, not just a flag, because the aurora variant must not even
-    # DEFINE the ~100+ symbols Aurora's own linked libraries provide.
+    if rk3326:
+        units.append((os.path.join(NATIVE_ROOT, "src", "dvd", "dvd_nod.c"),
+                      list(headless_flags) + ["-I", RK3326_NOD_INCLUDE],
+                      f"plat_dvd_nod{mode_suffix}.o", "common"))
+        units.append((os.path.join(NATIVE_ROOT, "src", "dvd", "dvd_dol_assets.c"),
+                      list(headless_flags),
+                      f"plat_dvd_dol_assets{mode_suffix}.o", "common"))
+        units.append((os.path.join(NATIVE_ROOT, "src", "os", "rel_section_reset.c"),
+                      list(headless_flags),
+                      f"plat_rel_section_reset{mode_suffix}.o", "common"))
+
     shims_rel = "src/null/shims_generated.c" if headless else "src/null/shims_generated_aurora.c"
     shims_abs = os.path.join(NATIVE_ROOT, shims_rel.replace("/", os.sep))
     units.append((shims_abs, headless_flags, f"plat_shims_generated{mode_suffix}.o", "common"))
@@ -2418,27 +2618,26 @@ def collect_units(headless, coro_fibers=False, android=False):
         units.append((main_abs, [], f"plat_main_native{mode_suffix}.o", "aurora"))
 
     if not headless:
+        rk3326_skip = {
+            "src/mic/speech_sapi.c",
+            "src/mic/speech_android.c",
+            "src/mic/speech_web.c",
+        }
         for rel in PLATFORM_AURORA_ONLY:
-            # the .cpp launcher/onboarding TUs
-            # now compile on the android --windowed row too (an earlier
-            # "windows-windowed only" exclusion is retired) -- as the
-            # "aurora_cpp_rmlui" flavor: NDK clang++ with the same RmlUi
-            # include/define set the Windows .cpp branch adds, RTTI ON
-            # (ui.cpp's dynamic_cast needs it -- unlike the touch-overlay
-            # TU's exception/RTTI-free "aurora_cpp" flavor, which stays
-            # byte-untouched).
+            if rk3326 and (rel.endswith(".cpp") or rel in rk3326_skip):
+                continue
             flavor = "aurora"
             if rel.endswith(".cpp") and android:
                 flavor = "aurora_cpp_rmlui"
-            # The import engine reads nod's C FFI header; nod include
-            # dir is per-unit so no other TU sees it (tools/fetch_nod.py
-            # populates port/toolchain/nod).
             flags = ["-I", NOD_INCLUDE] if rel.endswith("content_import.cpp") else []
             abs_path = os.path.join(NATIVE_ROOT, rel.replace("/", os.sep))
-            # splitext, not .replace(".c",""), so a .cpp entry gets a clean
-            # obj name too; identical result for every .c entry.
             base = os.path.splitext(os.path.basename(abs_path))[0]
             units.append((abs_path, flags, f"plat_{base}{mode_suffix}.o", flavor))
+        if rk3326:
+            units.append((os.path.join(NATIVE_ROOT, "src", "gx", "ui", "launcher_rk3326.c"),
+                          [], f"plat_launcher_rk3326{mode_suffix}.o", "aurora"))
+            units.append((os.path.join(NATIVE_ROOT, "src", "gx", "ambient_occlusion_stub.c"),
+                          [], f"plat_ambient_occlusion_stub{mode_suffix}.o", "aurora"))
 
     return units
 
@@ -2884,7 +3083,8 @@ def missing_return_check(cmd, src):
     try:
         proc = subprocess.run(lint, capture_output=True, text=True)
     finally:
-        os.remove(scratch)
+        if os.path.exists(scratch):
+            os.remove(scratch)
     if proc.returncode == 0:
         return None
     return (proc.stdout + proc.stderr
@@ -3599,6 +3799,175 @@ def build_android(args):
     return 0
 
 
+def build_rk3326(args):
+    global OBJ_DIR, MSL_OVERRIDE, PATCHED_INCLUDE, _ANDROID_CC
+    _reset_fingerprint_caches()
+
+    if not os.path.exists(RK3326_CLANG):
+        print(f"[FATAL] --target aarch64-rk3326: clang not found at {RK3326_CLANG}")
+        return 1
+    if not os.path.isdir(RK3326_SYSROOT):
+        print(f"[FATAL] --target aarch64-rk3326: sysroot not found at {RK3326_SYSROOT}")
+        return 1
+    if not os.path.isfile(RK3326_NOD_LIB):
+        print(f"[FATAL] --target aarch64-rk3326: libnod.a not found at {RK3326_NOD_LIB}")
+        return 1
+
+    configuration = getattr(args, "configuration", "release")
+    optimization = ANDROID_OPTIMIZATION.get(configuration, "-O2")
+    config_flags = [optimization]
+    if configuration == "release":
+        config_flags += ["-fno-strict-aliasing", "-DNDEBUG"]
+
+    headless = bool(args.headless or not getattr(args, "windowed", False))
+    if getattr(args, "windowed", False) and not args.headless:
+        headless = False
+
+    if not headless and not os.path.isdir(RK3326_AURORA_BUILD):
+        print(f"[FATAL] --windowed: Aurora GLES build tree missing at {RK3326_AURORA_BUILD}")
+        return 1
+
+    print(f"Mode: --target aarch64-rk3326 ({'headless' if headless else 'GLES3 windowed'}, "
+          f"config={configuration}, direct-boot, nod RVZ/ISO, zero disc assets)")
+
+    OBJ_DIR = RK3326_OBJ_DIR
+    MSL_OVERRIDE = RK3326_MSL_OVERRIDE
+    PATCHED_INCLUDE = RK3326_PATCHED_INCLUDE
+    _ANDROID_CC = {
+        "clang": RK3326_CLANG,
+        "flags": rk3326_common_flags() + config_flags,
+        "aurora_flags": rk3326_aurora_flags() + config_flags,
+    }
+    rk3326_mtx_lib = os.path.join(RK3326_AURORA_BUILD, "libaurora_mtx.a")
+    has_rk3326_mtx = headless and os.path.isfile(rk3326_mtx_lib)
+    if has_rk3326_mtx:
+        _ANDROID_CC["flags"] = list(_ANDROID_CC["flags"]) + ["-DMP6_HAS_AURORA_MTX=1"]
+
+    if args.clean:
+        shutil.rmtree(RK3326_BUILD_DIR, ignore_errors=True)
+    os.makedirs(OBJ_DIR, exist_ok=True)
+
+    patch_headers(dst_root=RK3326_PATCHED_INCLUDE)
+    patch_msl_override(dst_dir=RK3326_MSL_OVERRIDE, find_real=_find_rk3326_libc_dir,
+                       libc_desc="RK3326 glibc sysroot")
+    patch_abi_struct_headers(dst_root=RK3326_PATCHED_INCLUDE,
+                             extra_patches=ANDROID_HEADER_CONTENT_PATCHES)
+    patch_rk3326_inc_placeholders(RK3326_INC_PLACEHOLDERS)
+    apply_patches.apply_all(decomp_root=DECOMP)
+
+    units = collect_units(headless=headless, coro_fibers=False, android=False, rk3326=True)
+    extra_rel_c = os.environ.get("MP6_RK3326_EXTRA_C", "1") == "1"
+    extra_rel_cpp = os.environ.get("MP6_RK3326_EXTRA_CPP", "1") == "1"
+    if extra_rel_c or extra_rel_cpp:
+        bridge_flags = []
+        if extra_rel_c:
+            bridge_flags.append("-DMP6_RK3326_EXTRA_C=1")
+        if extra_rel_cpp:
+            bridge_flags.append("-DMP6_RK3326_EXTRA_CPP=1")
+        units = [
+            (s, list(f) + (bridge_flags if os.path.basename(s) == "dll_bridge.c" else []), o, fl)
+            for s, f, o, fl in units
+        ]
+    print(f"Total translation units: {len(units)}")
+
+    objs = []
+    if not compile_units(units, args, objs):
+        return 1
+
+    if extra_rel_c or extra_rel_cpp:
+        import rk3326_extra_minigames
+        try:
+            extra_objs = rk3326_extra_minigames.build_extra_minigames(
+                clang=RK3326_CLANG,
+                clangxx=RK3326_CLANGXX,
+                base_common_flags=_ANDROID_CC["flags"],
+                patched_src_dir=PATCHED_SRC_DIR,
+                rk3326_build_dir=RK3326_BUILD_DIR,
+                rk3326_patched_inc=RK3326_PATCHED_INCLUDE,
+                rk3326_msl_override=RK3326_MSL_OVERRIDE,
+                rk3326_placeholders=RK3326_INC_PLACEHOLDERS,
+                decomp_pin=DECOMP,
+                jobs=args.j,
+                include_cpp=extra_rel_cpp,
+            )
+        except Exception as exc:
+            print(f"[FATAL] extra minigames build failed:\n{exc}")
+            return 1
+        objs = objs + extra_objs
+
+    link_driver = RK3326_CLANGXX if (not headless or extra_rel_cpp) else RK3326_CLANG
+    link_flags = [
+        "--target=" + RK3326_TRIPLE,
+        "--gcc-toolchain=/usr",
+        "--sysroot=" + RK3326_SYSROOT,
+        "-mcpu=cortex-a35",
+        "-no-pie",
+        "-Wl,-Ttext-segment=" + IMAGE_BASE,
+        "-Wl,--export-dynamic",
+        "-Wl,-rpath,$ORIGIN:$ORIGIN/libs.aarch64",
+    ]
+    if headless:
+        link_items = (
+            (["-Wl,--whole-archive", rk3326_mtx_lib, "-Wl,--no-whole-archive"] if has_rk3326_mtx else [])
+            + [RK3326_NOD_LIB, "-lz", "-ldl", "-lpthread", "-lm"]
+        )
+    else:
+        link_items = _resolve_rk3326_aurora_link_items() + [
+            RK3326_NOD_LIB,
+            os.path.join(RK3326_SDL3_DIR, "libSDL3.so"),
+            "-lGLESv2",
+            "-lz",
+            "-ldl",
+            "-lpthread",
+            "-lm",
+        ]
+
+    stamp_hash = hashlib.sha1()
+    for it in sorted(objs) + [str(f) for f in link_flags] + [str(it) for it in link_items]:
+        if os.path.isfile(it):
+            stamp_hash.update(_content_hash(it).encode())
+        else:
+            stamp_hash.update(it.encode())
+    stamp_hex = stamp_hash.hexdigest()
+    stamp_mode = "_rk3326_headless" if headless else "_rk3326_aurora"
+    stamp_src = os.path.join(RK3326_BUILD_DIR, f"mp6_link_stamp{stamp_mode}.c")
+    stamp_obj = stamp_src[:-2] + ".o"
+    stamp_body = (
+        "/* AUTOGENERATED by tools/build.py -- RK3326 link stamp */\n"
+        f'const char mp6_link_stamp[] = "{stamp_hex}";\n'
+    )
+    old_body = ""
+    if os.path.exists(stamp_src):
+        with open(stamp_src, "r", encoding="utf-8") as f:
+            old_body = f.read()
+    if old_body != stamp_body or not os.path.exists(stamp_obj):
+        with open(stamp_src, "w", encoding="utf-8") as f:
+            f.write(stamp_body)
+        proc = subprocess.run([RK3326_CLANG, "--target=" + RK3326_TRIPLE,
+                               "--gcc-toolchain=/usr",
+                               "--sysroot=" + RK3326_SYSROOT, "-fno-PIE",
+                               "-c", stamp_src, "-o", stamp_obj],
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            print("[FATAL] RK3326 link-stamp compile failed:\n" + proc.stderr)
+            return 1
+    objs = objs + [stamp_obj]
+
+    out_name = "mp6-rk3326-headless" if headless else "mp6-rk3326"
+    out_bin = os.path.join(RK3326_BUILD_DIR, out_name)
+    link_cmd = [link_driver] + objs + ["-o", out_bin] + link_flags + link_items
+    print(f"\nLinking {out_bin}...")
+    proc = run_link_command(link_cmd, os.path.join(OBJ_DIR, f"{out_name}-link.rsp"))
+    print(proc.stdout)
+    print(proc.stderr)
+    if proc.returncode != 0:
+        print("RK3326 LINK FAILED")
+        return 1
+
+    print(f"\nBuilt {out_bin}")
+    return 0
+
+
 def main():
     global _VERIFIED_ZIG_TREE_IDENTITY
     host_cpus.apply_cpu_exclusion()
@@ -3621,12 +3990,12 @@ def main():
     # the design's own target-row table.
     # Default = today's Windows behavior, byte-for-byte (the whole Windows
     # flow below is untouched; the android row branches out immediately).
-    ap.add_argument("--target", choices=["win-x86_64", "aarch64-android"],
+    ap.add_argument("--target", choices=["win-x86_64", "aarch64-android", "aarch64-rk3326"],
                      default="win-x86_64",
                      help="Build target row (the design's own target-row table). Default: the Windows "
                           "build exactly as before. aarch64-android: NDK-clang headless "
                           "build/android/{libmp6game.so,mp6launcher} (implies "
-                          "--headless semantics, aurora/SDL excluded).")
+                          "--headless semantics, aurora/SDL excluded). aarch64-rk3326: RK3326 PortMaster ELF.")
     # A BUILD-time (not run-time) choice, deliberately -- see
     # src/main_native.c's own header comment for why a run-time flag
     # alone (linking Aurora unconditionally, just skipping
@@ -3676,6 +4045,8 @@ def main():
 
     if args.target == "aarch64-android":
         return build_android(args)  # self-contained; never touches the flow below
+    if args.target == "aarch64-rk3326":
+        return build_rk3326(args)
 
     configure_windows(args.configuration)
 

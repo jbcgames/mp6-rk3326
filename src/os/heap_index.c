@@ -5,8 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef MP6_HEADLESS_BUILD
 /* aurora/aurora.h; game files do not see Aurora's headers. */
 void aurora_texture_sources_released(const void *begin, const void *end);
+#endif
 
 static Mp6HeapIndex g_heapIndex[MP6_HEAP_INDEX_MAX];
 static int32_t g_heapIndexCount;
@@ -50,9 +52,11 @@ Mp6HeapIndex *mp6_heap_index_owner(void *block)
 void mp6_heap_index_drop_range(void *start, void *end)
 {
     int32_t i = 0;
+#ifndef MP6_HEADLESS_BUILD
     /* Every release of game memory comes through here, so it is also where
      * Aurora learns which converted textures lost their source. */
     aurora_texture_sources_released(start, end);
+#endif
     while (i < g_heapIndexCount) {
         char *head = (char *)g_heapIndex[i].head;
         if (head >= (char *)start && head < (char *)end) {

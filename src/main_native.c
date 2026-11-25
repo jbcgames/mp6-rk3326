@@ -44,6 +44,9 @@
 #include "host.h" /* mp6_host_crash_install, mp6_host_image_below_4gb */
 #include "mp6_path.h"
 #include "mp6_parse.h"
+#ifdef MP6_NO_DISC_ASSETS
+#include "mp6_dol_assets.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,6 +124,9 @@ int mp6_headless_main(int ticks)
 
     mp6_os_globals_init();
     mp6_arena_init();
+#ifdef MP6_NO_DISC_ASSETS
+    mp6_load_disc_dol_assets();
+#endif
 
     printf("[BOOT] calling GameMain() (game/main.c's main(), renamed)\n");
     fflush(stdout);
@@ -421,7 +427,20 @@ int main(int argc, char **argv) /* expands to aurora_main via aurora/main.h */
     /* Leave legacy cached shader configurations behind without deleting them.
      * A stale Last Five Turns configuration can crash startup precompilation.
      * Only graphics caches change location; saves/settings keep their paths. */
-    char *gpuCachePath = mp6_bridge_gpu_cache_path(config.appName, getenv("MP6_GPU_CACHE_PATH"));
+    const char *gpuCacheOverride = getenv("MP6_GPU_CACHE_PATH");
+#ifdef MP6_RK3326
+    char rkPrefDir[1200];
+    char rkSaveDir[1200];
+    if ((gpuCacheOverride == NULL || gpuCacheOverride[0] == '\0') &&
+        mp6_host_pref_dir(rkPrefDir, sizeof(rkPrefDir)) == 0) {
+        gpuCacheOverride = rkPrefDir;
+    }
+    if (mp6_host_save_dir(rkSaveDir, sizeof(rkSaveDir)) == 0 &&
+        mp6_host_mkdir(rkSaveDir) == 0) {
+        config.userPath = rkSaveDir;
+    }
+#endif
+    char *gpuCachePath = mp6_bridge_gpu_cache_path(config.appName, gpuCacheOverride);
     if (gpuCachePath == NULL) {
         fprintf(stderr, "[BOOT] failed to prepare graphics cache\n");
         return 2;
@@ -499,6 +518,9 @@ int main(int argc, char **argv) /* expands to aurora_main via aurora/main.h */
         const char *vs = getenv("MP6_VSYNC");
         config.vsync = (vs != NULL && vs[0] == '1') ? true : false;
     }
+#ifdef MP6_RK3326
+    config.desiredBackend = BACKEND_OPENGLES;
+#endif
     /* Resolve the unified Anti-Aliasing setting ONCE, before aurora starts.
      * config.msaa, config.ssaa and the post-start FXAA switch are projections
      * of this one decision -- never three independently-resolved settings.
@@ -782,6 +804,9 @@ int main(int argc, char **argv) /* expands to aurora_main via aurora/main.h */
 
     mp6_os_globals_init();
     mp6_arena_init();
+#ifdef MP6_NO_DISC_ASSETS
+    mp6_load_disc_dol_assets();
+#endif
 
     printf("[BOOT] calling GameMain() (game/main.c's main(), renamed)\n");
     fflush(stdout);

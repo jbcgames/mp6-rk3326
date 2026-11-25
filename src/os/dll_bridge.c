@@ -342,7 +342,61 @@ MP6_COVERAGE_DLLS(MP6_DECLARE_COVERAGE_RESET)
     X(mgmrensho, "dll/mgmrenshodll.rel", mgmrensho_prolog, mgmrensho_epilog, "mgmrenshodll", MGMRENSHO, MP6_MGMRENSHO_CTORS) \
     X(mgmtournament, "dll/mgmtournamentdll.rel", mgmtournament_prolog, mgmtournament_epilog, "mgmtournamentdll", MGMTOURNAMENT, MP6_MGMTOURNAMENT_CTORS) \
     X(inst, "dll/instdll.rel", inst_prolog, inst_epilog, "instdll", INST, MP6_INST_CTORS) \
-    MP6_COVERAGE_DLLS(X)
+    MP6_COVERAGE_DLLS(X) \
+    MP6_RK3326_EXTRA_C_DLLS(X) \
+    MP6_RK3326_EXTRA_CPP_DLLS(X)
+
+#define MP6_DECLARE_EXTRA_RESET(prefix, path, prolog, epilog, name, id, ctor_init) \
+    extern void mp6_##prefix##_reset(void);
+
+#ifdef MP6_RK3326_EXTRA_C
+#define MP6_RK3326_EXTRA_C_DLLS(X) \
+    X(m601, "dll/m601dll.rel", m601_prolog, m601_epilog, "m601dll", M601, MP6_OWNER_CTORS(m601)) \
+    X(m606, "dll/m606dll.rel", m606_prolog, m606_epilog, "m606dll", M606, MP6_OWNER_CTORS(m606)) \
+    X(m607, "dll/m607dll.rel", m607_prolog, m607_epilog, "m607dll", M607, MP6_OWNER_CTORS(m607)) \
+    X(m614, "dll/m614dll.rel", m614_prolog, m614_epilog, "m614dll", M614, MP6_OWNER_CTORS(m614)) \
+    X(m615, "dll/m615dll.rel", m615_prolog, m615_epilog, "m615dll", M615, MP6_OWNER_CTORS(m615)) \
+    X(m641, "dll/m641dll.rel", m641_prolog, m641_epilog, "m641dll", M641, MP6_OWNER_CTORS(m641)) \
+    X(m645, "dll/m645dll.rel", m645_prolog, m645_epilog, "m645dll", M645, MP6_OWNER_CTORS(m645)) \
+    X(m661, "dll/m661dll.rel", m661_prolog, m661_epilog, "m661dll", M661, MP6_OWNER_CTORS(m661)) \
+    X(m663, "dll/m663dll.rel", m663_prolog, m663_epilog, "m663dll", M663, MP6_OWNER_CTORS(m663)) \
+    X(m669, "dll/m669dll.rel", m669_prolog, m669_epilog, "m669dll", M669, MP6_OWNER_CTORS(m669)) \
+    X(m678, "dll/m678dll.rel", m678_prolog, m678_epilog, "m678dll", M678, MP6_OWNER_CTORS(m678)) \
+    X(m679, "dll/m679dll.rel", m679_prolog, m679_epilog, "m679dll", M679, MP6_OWNER_CTORS(m679)) \
+    X(m699, "dll/m699dll.rel", m699_prolog, m699_epilog, "m699dll", M699, MP6_OWNER_CTORS(m699))
+MP6_RK3326_EXTRA_C_DLLS(MP6_DECLARE_EXTRA_RESET)
+#else
+#define MP6_RK3326_EXTRA_C_DLLS(X)
+#endif
+
+#ifdef MP6_RK3326_EXTRA_CPP
+#define MP6_RK3326_EXTRA_CPP_DLLS(X) \
+    X(m603, "dll/m603dll.rel", m603_prolog, m603_epilog, "m603dll", M603, MP6_OWNER_CTORS(m603)) \
+    X(m604, "dll/m604dll.rel", m604_prolog, m604_epilog, "m604dll", M604, MP6_OWNER_CTORS(m604)) \
+    X(m605, "dll/m605dll.rel", m605_prolog, m605_epilog, "m605dll", M605, MP6_OWNER_CTORS(m605)) \
+    X(m610, "dll/m610dll.rel", m610_prolog, m610_epilog, "m610dll", M610, MP6_OWNER_CTORS(m610)) \
+    X(m611, "dll/m611dll.rel", m611_prolog, m611_epilog, "m611dll", M611, MP6_OWNER_CTORS(m611)) \
+    X(m622, "dll/m622dll.rel", m622_prolog, m622_epilog, "m622dll", M622, MP6_OWNER_CTORS(m622)) \
+    X(m623, "dll/m623dll.rel", m623_prolog, m623_epilog, "m623dll", M623, MP6_OWNER_CTORS(m623)) \
+    X(m624, "dll/m624dll.rel", m624_prolog, m624_epilog, "m624dll", M624, MP6_OWNER_CTORS(m624)) \
+    X(m628, "dll/m628dll.rel", m628_prolog, m628_epilog, "m628dll", M628, MP6_OWNER_CTORS(m628)) \
+    X(m634, "dll/m634dll.rel", m634_prolog, m634_epilog, "m634dll", M634, MP6_OWNER_CTORS(m634)) \
+    X(m639, "dll/m639dll.rel", m639_prolog, m639_epilog, "m639dll", M639, MP6_OWNER_CTORS(m639)) \
+    X(m648, "dll/m648dll.rel", m648_prolog, m648_epilog, "m648dll", M648, MP6_OWNER_CTORS(m648)) \
+    X(m652, "dll/m652dll.rel", m652_prolog, m652_epilog, "m652dll", M652, MP6_OWNER_CTORS(m652)) \
+    X(m653, "dll/m653dll.rel", m653_prolog, m653_epilog, "m653dll", M653, MP6_OWNER_CTORS(m653)) \
+    X(m654, "dll/m654dll.rel", m654_prolog, m654_epilog, "m654dll", M654, MP6_OWNER_CTORS(m654)) \
+    X(m655, "dll/m655dll.rel", m655_prolog, m655_epilog, "m655dll", M655, MP6_OWNER_CTORS(m655)) \
+    X(m671, "dll/m671dll.rel", m671_prolog, m671_epilog, "m671dll", M671, MP6_OWNER_CTORS(m671)) \
+    X(m672, "dll/m672dll.rel", m672_prolog, m672_epilog, "m672dll", M672, MP6_OWNER_CTORS(m672)) \
+    X(m673, "dll/m673dll.rel", m673_prolog, m673_epilog, "m673dll", M673, MP6_OWNER_CTORS(m673)) \
+    X(m677, "dll/m677dll.rel", m677_prolog, m677_epilog, "m677dll", M677, MP6_OWNER_CTORS(m677)) \
+    X(m681, "dll/m681dll.rel", m681_prolog, m681_epilog, "m681dll", M681, MP6_OWNER_CTORS(m681))
+MP6_RK3326_EXTRA_CPP_DLLS(MP6_DECLARE_EXTRA_RESET)
+#else
+#define MP6_RK3326_EXTRA_CPP_DLLS(X)
+#endif
+#undef MP6_DECLARE_EXTRA_RESET
 
 #define MP6_ENUM_RECOVERED_DLL(prefix, path, prolog, epilog, name, id, ctor_init) MP6_DLL_##id,
 enum {
