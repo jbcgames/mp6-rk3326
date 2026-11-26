@@ -3392,11 +3392,16 @@ static inline void invalidate_static_dl_fast() noexcept {
   s_staticDlFast.fill({});
 }
 
+static constexpr size_t kMaxDlVtxStates = 512u;
+
 static inline void clear_static_dl_cache() noexcept {
   s_staticDlIndex.clear();
   s_staticDlPool.clear();
   s_staticDlExtraDraws.clear();
   s_dlVtxStates.clear();
+  if (s_dlVtxStates.capacity() > kMaxDlVtxStates * 2u) {
+    std::vector<DlVtxState>().swap(s_dlVtxStates);
+  }
   s_curVtxStateVerifiedId = UINT16_MAX;
   invalidate_static_dl_fast();
 }
@@ -5501,6 +5506,12 @@ static void store_static_dl_entry(const void* cacheKey, const void* dlData, u32 
                  (!d.indexed() || d.cachedEntry->cpuIndices.size() >= d.cachedEntry->indexCount);
   }
 
+  if (s_staticDlPool.size() >= 16384u || s_staticDlExtraDraws.size() >= 131072u ||
+      s_dlVtxStates.size() >= kMaxDlVtxStates) {
+    flush_pending_pnmtx_batch();
+    clear_static_dl_cache();
+  }
+
   const u16 vtxStateId = intern_dl_vtx_state(current_vtx_desc_bits(), s_gxDiscArrayInvalidateGen,
                                              usedFmtMask, usedArrayMask);
   if (vtxStateId == UINT16_MAX) {
@@ -5511,9 +5522,6 @@ static void store_static_dl_entry(const void* cacheKey, const void* dlData, u32 
   const u32 existingIdx = (existIt != s_staticDlIndex.end()) ? existIt->second : UINT32_MAX;
   if (existIt != s_staticDlIndex.end()) {
     flush_pending_pnmtx_batch();
-  } else if (s_staticDlPool.size() >= 16384u || s_staticDlExtraDraws.size() >= 131072u) {
-    flush_pending_pnmtx_batch();
-    clear_static_dl_cache();
   }
   if (s_staticDlPool.capacity() == 0) {
     s_staticDlPool.reserve(4096);
@@ -5536,7 +5544,7 @@ static void store_static_dl_entry(const void* cacheKey, const void* dlData, u32 
   entry.firstDlSize = firstDlSize;
   entry.lastDlSize = lastDlSize;
   entry.dlGen = dlGen;
-  entry.cachedAllPtrEpoch = finalEpoch;
+  entry.cachedAllPtrEpoch = (s_nativeGeomPtrEpoch == finalEpoch) ? finalEpoch : 0u;
   entry.vtxStateId = vtxStateId;
   entry.drawCount = static_cast<u16>(draws.size());
   entry.flags = static_cast<u8>(kStaticEntryReady | (allMirror ? kStaticEntryMirror : 0u) |
@@ -5784,8 +5792,35 @@ void invalidate_dl_memory_ranges(const std::pair<uintptr_t, uintptr_t>* ranges, 
     flush_pending_pnmtx_batch();
     invalidate_static_dl_fast();
   }
+  bool boundOverlap = false;
+  for (const auto& arr : g_gxState.arrays) {
+    if (overlapsRange(arr.data, arr.size)) {
+      boundOverlap = true;
+      break;
+    }
+  }
+  if (boundOverlap) {
+    ++s_gxDiscArrayInvalidateGen;
+    ++s_gxArrayBindGen;
+    /* Incrementing s_gxDiscArrayInvalidateGen obsoletes every existing
+     * DlVtxState entry (verify_dl_vtx_state checks equality). Drop the whole
+     * static DL cache immediately so dead 2888-byte DlVtxState records never
+     * accumulate across generations and turn intern_dl_vtx_state into a
+     * multi-megabyte linear scan. */
+    if (!s_dlVtxStates.empty() || !s_staticDlPool.empty()) {
+      flush_pending_pnmtx_batch();
+      clear_static_dl_cache();
+    }
+    ++s_vtxStateDirtyGen;
+    return;
+  }
   bool vtxStateOverlap = false;
+  size_t deadVtxStates = 0;
   for (DlVtxState& st : s_dlVtxStates) {
+    if (st.discInvalGen != s_gxDiscArrayInvalidateGen) {
+      ++deadVtxStates;
+      continue;
+    }
     u32 am = st.usedArrayMask;
     bool hit = false;
     for (u32 a = 0; am != 0u; ++a, am >>= 1u) {
@@ -5797,20 +5832,14 @@ void invalidate_dl_memory_ranges(const std::pair<uintptr_t, uintptr_t>* ranges, 
     if (hit) {
       st.discInvalGen = UINT32_MAX - 1u;
       vtxStateOverlap = true;
+      ++deadVtxStates;
     }
   }
-  bool boundOverlap = false;
-  for (const auto& arr : g_gxState.arrays) {
-    if (overlapsRange(arr.data, arr.size)) {
-      boundOverlap = true;
-      break;
+  if (vtxStateOverlap) {
+    if (deadVtxStates >= kMaxDlVtxStates / 2u && deadVtxStates * 2u >= s_dlVtxStates.size()) {
+      flush_pending_pnmtx_batch();
+      clear_static_dl_cache();
     }
-  }
-  if (boundOverlap) {
-    ++s_gxDiscArrayInvalidateGen;
-    ++s_gxArrayBindGen;
-  }
-  if (boundOverlap || vtxStateOverlap) {
     ++s_vtxStateDirtyGen;
   }
 }
