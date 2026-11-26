@@ -21,6 +21,12 @@
 +                /* The colored base plane ends before the animated star layers. */
 +                mp6_widescreen_extend_color_rim(rootModelId, "642nightSKYa1", 2, 0, 22);
 +            }
+@@ -580 +577,2 @@
+-    while (bytes > 0) {
++    stride = itemBytes + sizeof(M658PoolNode);
++    while (bytes >= stride) {
+@@ -587 +584,0 @@
+-        stride = itemBytes + sizeof(M658PoolNode);
 @@ -869 +866 @@
 -static inline void DebugValue(u32 address) { }
 +static inline void DebugValue(uintptr_t address) { }

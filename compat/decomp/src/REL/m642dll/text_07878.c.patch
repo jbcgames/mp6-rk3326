@@ -29,6 +29,12 @@
 +
 @@ -227,0 +253 @@
 +            mp6_m642_widen_scenery(model);
+@@ -401 +427,2 @@
+-    while (bytes > 0) {
++    stride = itemBytes + sizeof(M642PoolNode);
++    while (bytes >= stride) {
+@@ -408 +434,0 @@
+-        stride = itemBytes + sizeof(M642PoolNode);
 @@ -921,4 +946,0 @@
 -#define fn_1_91EC fn_1_91EC
 -#define fn_1_92D4 fn_1_92D4
