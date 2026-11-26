@@ -568,8 +568,21 @@ void *HuMemDirectRealloc(HEAPID heap, void *ptr, s32 size)
 void HuMemDirectFree(void *ptr)
 {
     u32 retaddr = (u32)(uintptr_t)MP6_RETURN_ADDRESS();
+    void *pairedAnimAlloc = NULL;
     mp6_alloc_census_trace_free("HuMemDirectFree", ptr, (u32)-256, retaddr);
-    mp6_anim_before_direct_free(ptr);
+    if (mp6_anim_teardown_for_direct_free(ptr, &pairedAnimAlloc)) {
+        char sym[256];
+        mp6_symbolize_addr((void *)(uintptr_t)retaddr, sym, sizeof(sym));
+        fprintf(stderr,
+                "[WARN] ANM native loader: direct free of registered ANM %p "
+                "(paired=%p) from %s (retaddr=0x%08x) -- auto-teardown applied\n",
+                ptr, pairedAnimAlloc, sym, retaddr);
+        fflush(stderr);
+        if (pairedAnimAlloc != NULL) {
+            mp6_gxarray_before_direct_free(pairedAnimAlloc);
+            HuMemMemoryFree(pairedAnimAlloc, retaddr);
+        }
+    }
     mp6_gxarray_before_direct_free(ptr);
     HuMemMemoryFree(ptr, retaddr);
 }

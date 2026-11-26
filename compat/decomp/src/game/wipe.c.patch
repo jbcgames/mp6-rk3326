@@ -1,8 +1,9 @@
 --- a/src/game/wipe.c
 +++ b/src/game/wipe.c
-@@ -14,0 +15,11 @@
+@@ -14,0 +15,12 @@
 +#include "mp6_widescreen.h" /* widescreen support */
 +#include "mp6_boot.h"
++#include "mp6_anim_native.h"
 +
 +/* Screen coverage and texture storage are separate coordinate domains. */
 +static void WipeCaptureFrame(void *image)
@@ -12,16 +13,14 @@
 +    GXCopyTex(image, GX_FALSE);
 +    GXPixModeSync();
 +}
-@@ -23,0 +35,16 @@
+@@ -23,0 +36,14 @@
 +/* Retail ANMs were one in-place allocation; native ANMs own a decoded graph
 + * and a packed backing allocation. Release both through the sprite owner. */
 +static void WipeImageRelease(int index)
 +{
 +    void *image = wipeData.image[index];
-+    int type = wipeData.type & WIPE_TYPE_MASK;
 +    if (!image) return;
-+    if (index == 1 || type == WIPE_TYPE_STAR || type == WIPE_TYPE_KOOPA ||
-+        type == WIPE_TYPE_MOON || type == WIPE_TYPE_SUN || type == WIPE_TYPE_SUNMOON) {
++    if (mp6_anim_is_registered(image)) {
 +        HuSprAnimKill(image);
 +    } else {
 +        HuMemDirectFree(image);
@@ -29,22 +28,24 @@
 +    wipeData.image[index] = NULL;
 +}
 +
-@@ -83,0 +111,5 @@
+@@ -83,0 +110,5 @@
 +int mp6_rk3326_wipe_active(void)
 +{
 +    return wipeData.mode == WIPE_MODE_IN || wipeData.mode == WIPE_MODE_OUT;
 +}
 +
-@@ -89,0 +122,8 @@
+@@ -89,0 +121,10 @@
 +            if(mp6_rk3326_skip_draw_active()) {
 +                if(wipeData.maxTime <= wipeData.time) {
 +                    wipeData.time = wipeData.maxTime;
++                    WipeImageRelease(0);
++                    WipeImageRelease(1);
 +                    wipeData.mode = WIPE_MODE_DUMMY;
 +                    WipeColorSet(0, 0, 0);
 +                }
 +                break;
 +            }
-@@ -97,0 +138,7 @@
+@@ -97,0 +139,7 @@
 +            if(mp6_rk3326_skip_draw_active()) {
 +                if(wipeData.maxTime <= wipeData.time) {
 +                    wipeData.time = wipeData.maxTime;
@@ -52,20 +53,20 @@
 +                }
 +                break;
 +            }
-@@ -104,2 +151,4 @@
+@@ -104,2 +152,4 @@
 -            fadeOutFunc[wipeData.type & WIPE_TYPE_MASK]();
 -            WipeLoadDraw();
 +            if(!mp6_rk3326_skip_draw_active()) {
 +                fadeOutFunc[wipeData.type & WIPE_TYPE_MASK]();
 +                WipeLoadDraw();
 +            }
-@@ -138 +187 @@
+@@ -138 +188 @@
 -                HuMemDirectFree(wipeData.image[0]);
 +                WipeImageRelease(0);
-@@ -142 +191 @@
+@@ -142 +192 @@
 -                HuMemDirectFree(wipeData.image[1]);
 +                WipeImageRelease(1);
-@@ -223,2 +272,13 @@
+@@ -223,2 +273,13 @@
 -    GXPosition2u16(HU_FB_WIDTH, 0);
 -    GXPosition2u16(HU_FB_WIDTH, HU_FB_HEIGHT);
 +    /* This plain full-frame fade quad's own corners are hardcoded to
@@ -81,44 +82,44 @@
 +     * (640, byte-identical) when widescreen is disabled. */
 +    GXPosition2u16(mp6_widescreen_render_width(), 0);
 +    GXPosition2u16(mp6_widescreen_render_width(), HU_FB_HEIGHT);
-@@ -251 +311 @@
+@@ -251 +312 @@
 -        Hu3DFbCopyExec(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT, GX_TF_RGB565, TRUE, wipeData.image[0]);
 +        WipeCaptureFrame(wipeData.image[0]);
-@@ -262 +322 @@
+@@ -262 +323 @@
 -                    HuMemDirectFree(wipeData.image[0]);
 +                    WipeImageRelease(0);
-@@ -293 +353,2 @@
+@@ -293 +354,2 @@
 -    GXPosition2u16(HU_FB_WIDTH, 0);
 +    /* Expand the captured full-frame image over the same live canvas. */
 +    GXPosition2u16(mp6_widescreen_render_width(), 0);
-@@ -295 +356 @@
+@@ -295 +357 @@
 -    GXPosition2u16(HU_FB_WIDTH, HU_FB_HEIGHT);
 +    GXPosition2u16(mp6_widescreen_render_width(), HU_FB_HEIGHT);
-@@ -309 +370 @@
+@@ -309 +371 @@
 -            HuMemDirectFree(wipeData.image[0]);
 +            WipeImageRelease(0);
-@@ -329 +390 @@
+@@ -329 +391 @@
 -            Hu3DFbCopyExec(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT, GX_TF_RGB565, TRUE, wipeData.image[0]);
 +            WipeCaptureFrame(wipeData.image[0]);
-@@ -351 +412 @@
+@@ -351 +413 @@
 -        MTXTrans(translationMatrix, -(HU_FB_WIDTH/2), -(HU_FB_HEIGHT/2), 0);
 +        MTXTrans(translationMatrix, -(mp6_widescreen_render_width()/2.0f), -(HU_FB_HEIGHT/2), 0);
-@@ -354 +415 @@
+@@ -354 +416 @@
 -        mtxTransCat(modelView, (HU_FB_WIDTH/2), (HU_FB_HEIGHT/2), 0);
 +        mtxTransCat(modelView, (mp6_widescreen_render_width()/2.0f), (HU_FB_HEIGHT/2), 0);
-@@ -360 +421 @@
+@@ -360 +422 @@
 -            GXPosition2s16(HU_FB_WIDTH+19, -14);
 +            GXPosition2s16(mp6_widescreen_render_width()+19, -14);
-@@ -362 +423 @@
+@@ -362 +424 @@
 -            GXPosition2s16(HU_FB_WIDTH+19, HU_FB_HEIGHT+14);
 +            GXPosition2s16(mp6_widescreen_render_width()+19, HU_FB_HEIGHT+14);
-@@ -369 +430 @@
+@@ -369 +431 @@
 -            GXPosition2s16(HU_FB_WIDTH-10, 10);
 +            GXPosition2s16(mp6_widescreen_render_width()-10, 10);
-@@ -371 +432 @@
+@@ -371 +433 @@
 -            GXPosition2s16(HU_FB_WIDTH-10, HU_FB_HEIGHT-10);
 +            GXPosition2s16(mp6_widescreen_render_width()-10, HU_FB_HEIGHT-10);
-@@ -376 +437,6 @@
+@@ -376 +438,6 @@
 -        Hu3DFbCopyExec(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT, GX_TF_RGB565, TRUE, wipeData.image[0]);
 +        /* Closes the GXBegin(GX_QUADS, 4) nineteen lines up; anchors to the
 +         * closing brace of the if/else that emits all four of its vertices,
@@ -126,13 +127,13 @@
 +         * (GXVert.h). */
 +        GXEnd();
 +        WipeCaptureFrame(wipeData.image[0]);
-@@ -400 +466 @@
+@@ -400 +467 @@
 -        Hu3DFbCopyExec(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT, GX_TF_RGB565, TRUE, wipeData.image[0]);
 +        WipeCaptureFrame(wipeData.image[0]);
-@@ -411 +477 @@
+@@ -411 +478 @@
 -                    HuMemDirectFree(wipeData.image[0]);
 +                    WipeImageRelease(0);
-@@ -441,2 +507,8 @@
+@@ -441,2 +508,8 @@
 -        GXSetViewport(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT, 0, 1);
 -        GXSetScissor(0, 0, 640, 480);
 +    /* The 6x6 grid-shatter wipe's own viewport/scissor + per-cell grid
@@ -143,48 +144,48 @@
 +     * disabled. */
 +        GXSetViewport(0, 0, mp6_widescreen_render_width(), HU_FB_HEIGHT, 0, 1);
 +        GXSetScissor(0, 0, mp6_widescreen_render_width(), 480);
-@@ -488,2 +560,2 @@
+@@ -488,2 +561,2 @@
 -                GXSetViewport((HU_FB_WIDTH / 6.0) * column, (HU_FB_HEIGHT / 6.0) * row,
 -                              HU_FB_WIDTH / 6.0, HU_FB_HEIGHT / 6.0, 0, 1);
 +                GXSetViewport((mp6_widescreen_render_width() / 6.0) * column, (HU_FB_HEIGHT / 6.0) * row,
 +                              mp6_widescreen_render_width() / 6.0, HU_FB_HEIGHT / 6.0, 0, 1);
-@@ -510,0 +583,4 @@
+@@ -510,0 +584,4 @@
 +                /* Closes this 6x6 cell's own GXBegin(GX_QUADS, 4); anchors to the
 +                 * last of its four position/texcoord pairs, still inside the cell
 +                 * loop, so each cell closes its own primitive. */
 +                GXEnd();
-@@ -556,0 +633,2 @@
+@@ -556,0 +634,2 @@
 +    /* Keep the emblem's native proportions; extend only its outside mask. */
 +    float border = (mp6_widescreen_render_width() - HU_FB_WIDTH) / 6.0f;
-@@ -571 +649 @@
+@@ -571 +650 @@
 -                HuMemDirectFree(wipeData.image[0]);
 +                WipeImageRelease(0);
-@@ -583 +661 @@
+@@ -583 +662 @@
 -                HuMemDirectFree(wipeData.image[0]);
 +                WipeImageRelease(0);
-@@ -597 +675 @@
+@@ -597 +676 @@
 -    MTXTrans(modelview, -HU_FB_WIDTH, -HU_FB_HEIGHT, 0);
 +    MTXTrans(modelview, -HU_FB_WIDTH + 3.0f*border, -HU_FB_HEIGHT, 0);
-@@ -602 +680 @@
+@@ -602 +681 @@
 -    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_U16, 0);
 +    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_S16, 0);
-@@ -616 +694 @@
+@@ -616 +695 @@
 -    GXPosition2u16(imageScale*(HU_FB_WIDTH/2), imageScale*(HU_FB_HEIGHT/2));
 +    GXPosition2s16(imageScale*(HU_FB_WIDTH/2), imageScale*(HU_FB_HEIGHT/2));
-@@ -618 +696 @@
+@@ -618 +697 @@
 -    GXPosition2u16(HU_FB_WIDTH-(imageScale*(HU_FB_WIDTH/2)), imageScale*(HU_FB_HEIGHT/2));
 +    GXPosition2s16(HU_FB_WIDTH-(imageScale*(HU_FB_WIDTH/2)), imageScale*(HU_FB_HEIGHT/2));
-@@ -620,2 +698 @@
+@@ -620,2 +699 @@
 -    GXPosition2u16(HU_FB_WIDTH - (imageScale * (HU_FB_WIDTH / 2)),
 -                   HU_FB_HEIGHT - (imageScale * (HU_FB_HEIGHT / 2)));
 +    GXPosition2s16(HU_FB_WIDTH-(imageScale*(HU_FB_WIDTH/2)), HU_FB_HEIGHT-(imageScale*(HU_FB_HEIGHT/2)));
-@@ -623 +700 @@
+@@ -623 +701 @@
 -    GXPosition2u16(imageScale*(HU_FB_WIDTH/2), HU_FB_HEIGHT-(imageScale*(HU_FB_HEIGHT/2)));
 +    GXPosition2s16(imageScale*(HU_FB_WIDTH/2), HU_FB_HEIGHT-(imageScale*(HU_FB_HEIGHT/2)));
-@@ -628 +705 @@
+@@ -628 +706 @@
 -    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_U16, 0);
 +    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_S16, 0);
-@@ -638,17 +715,16 @@
+@@ -638,17 +716,16 @@
 -    GXPosition2u16(0, 0);
 -    GXPosition2u16(HU_FB_WIDTH, 0);
 -    GXPosition2u16(HU_FB_WIDTH, imageScale*(HU_FB_HEIGHT/2));
@@ -218,31 +219,31 @@
 +    GXPosition2s16(HU_FB_WIDTH+border, imageScale*(HU_FB_HEIGHT/2));
 +    GXPosition2s16(HU_FB_WIDTH+border, HU_FB_HEIGHT-(imageScale*(HU_FB_HEIGHT/2)));
 +    GXPosition2s16(HU_FB_WIDTH-(imageScale*(HU_FB_WIDTH/2)), HU_FB_HEIGHT-(imageScale*(HU_FB_HEIGHT/2)));
-@@ -707 +783 @@
+@@ -707 +784 @@
 -                    HuMemDirectFree(wipeData.image[0]);
 +                    WipeImageRelease(0);
-@@ -710 +786 @@
+@@ -710 +787 @@
 -                    HuMemDirectFree(wipeData.image[1]);
 +                    WipeImageRelease(1);
-@@ -720 +796 @@
+@@ -720 +797 @@
 -    Hu3DFbCopyExec(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT, GX_TF_RGB565, TRUE, wipeData.image[0]);
 +    WipeCaptureFrame(wipeData.image[0]);
-@@ -755 +831 @@
+@@ -755 +832 @@
 -    GXPosition2u16(HU_FB_WIDTH, 0);
 +    GXPosition2u16(mp6_widescreen_render_width(), 0);
-@@ -757 +833 @@
+@@ -757 +834 @@
 -    GXPosition2u16(HU_FB_WIDTH, HU_FB_HEIGHT);
 +    GXPosition2u16(mp6_widescreen_render_width(), HU_FB_HEIGHT);
-@@ -779 +855,2 @@
+@@ -779 +856,2 @@
 -    MTXOrtho(projection, 0, HU_FB_HEIGHT, 0, HU_FB_WIDTH, 0, 10);
 +    /* Fullscreen effects draw in live framebuffer coordinates. */
 +    MTXOrtho(projection, 0, HU_FB_HEIGHT, 0, mp6_widescreen_render_width(), 0, 10);
-@@ -784,2 +861,2 @@
+@@ -784,2 +862,2 @@
 -    GXSetViewport(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT, 0, 1);
 -    GXSetScissor(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT);
 +    GXSetViewport(0, 0, mp6_widescreen_render_width(), HU_FB_HEIGHT, 0, 1);
 +    GXSetScissor(0, 0, mp6_widescreen_render_width(), HU_FB_HEIGHT);
-@@ -845 +922,2 @@
+@@ -845 +923,2 @@
 -    MTXTrans(modelview, 0, 0, 0);
 +    /* The save indicator stays the same size and distance from the right. */
 +    MTXTrans(modelview, mp6_widescreen_render_width() - HU_FB_WIDTH, 0, 0);

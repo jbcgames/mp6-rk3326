@@ -415,6 +415,53 @@ void mp6_anim_before_direct_free(const void *ptr)
     }
 }
 
+int mp6_anim_is_registered(const void *ptr)
+{
+    return mp6_anim_find_key(ptr) != NULL;
+}
+
+int mp6_anim_teardown_for_direct_free(void *ptr, void **outPaired)
+{
+    MP6AnimRecord *record = mp6_anim_find_key(ptr);
+    ANIMDATA *anim;
+    void *raw;
+    int rawOwned;
+
+    if (outPaired != NULL) *outPaired = NULL;
+    if (record == NULL) return 0;
+
+    anim = record->anim;
+    raw = record->raw;
+    rawOwned = record->rawOwned != 0;
+
+    /* Unregister before freeing any sub-allocations so recursive HuMemDirectFree
+     * calls on bmp->data / bmp->palData cannot re-enter this record. */
+    memset(record, 0, sizeof(*record));
+    --s_animRecordLive;
+
+    if (anim != NULL && (anim->bmpNum & ANIM_BMP_ALLOC) && anim->bmp != NULL) {
+        if (anim->bmp->data != NULL) {
+            HuMemDirectFree(anim->bmp->data);
+            anim->bmp->data = NULL;
+        }
+        if (anim->bmp->palData != NULL) {
+            HuMemDirectFree(anim->bmp->palData);
+            anim->bmp->palData = NULL;
+        }
+    }
+
+    if (outPaired != NULL) {
+        if (ptr == (void *)anim) {
+            *outPaired = (rawOwned && raw != (void *)anim) ? raw : NULL;
+        } else {
+            /* Caller is directly freeing the raw packed backing buffer;
+             * also release the paired native ANIMDATA graph. */
+            *outPaired = (void *)anim;
+        }
+    }
+    return 1;
+}
+
 void mp6_anim_before_bulk_free(int heap, uint32_t tag)
 {
     size_t i;

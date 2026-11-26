@@ -38,6 +38,18 @@ void mp6_anim_before_bulk_free(int heap, uint32_t tag);
  * the native graph or its packed backing allocation. */
 void mp6_anim_before_direct_free(const void *ptr);
 
+/* Query whether `ptr` is currently tracked as a native ANM graph or its
+ * packed backing allocation. */
+int mp6_anim_is_registered(const void *ptr);
+
+/* Recover gracefully when an unpatched caller passes a registered ANM graph
+ * or its packed backing allocation directly to HuMemDirectFree(). Unregisters
+ * the ANM record, releases any ANIM_BMP_ALLOC pixel/palette allocations, and
+ * returns the paired heap allocation (if any) in *outPaired so the caller can
+ * free it alongside `ptr` instead of terminating the session. Returns 1 if
+ * `ptr` matched a live ANM record, 0 otherwise. */
+int mp6_anim_teardown_for_direct_free(void *ptr, void **outPaired);
+
 /* Test/diagnostic census of live cache records. */
 size_t mp6_anim_cache_live_count(void);
 
